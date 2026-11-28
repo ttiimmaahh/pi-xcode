@@ -4,7 +4,8 @@ export type ThinkingLevel =
 	| "low"
 	| "medium"
 	| "high"
-	| "xhigh";
+	| "xhigh"
+	| "max";
 
 export interface PiXcodeOptions {
 	debug?: boolean;
