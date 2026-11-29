@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	createLegacyModelState,
 	createModelConfigOption,
 	createThinkingConfigOption,
 	findModelByValue,
@@ -59,6 +60,45 @@ describe("model config option", () => {
 			findModelByValue(models, "cloudflare-workers-ai/@cf/openai/gpt-oss-120b"),
 		).toBe(models[2]);
 		expect(findModelByValue(models, "anthropic/nope")).toBeUndefined();
+	});
+});
+
+describe("legacy model state", () => {
+	it("lists provider/id ids with the current one selected", () => {
+		const state = createLegacyModelState(models, models[0]);
+		expect(state?.currentModelId).toBe("anthropic/claude-opus-5-5");
+		expect(state?.availableModels).toEqual([
+			{
+				modelId: "anthropic/claude-opus-5-5",
+				name: "Claude Opus 5.5",
+				description: "anthropic",
+			},
+			{
+				modelId: "anthropic/claude-sonnet-5-5",
+				name: "claude-sonnet-5-5",
+				description: "anthropic",
+			},
+			{
+				modelId: "cloudflare-workers-ai/@cf/openai/gpt-oss-120b",
+				name: "@cf/openai/gpt-oss-120b",
+				description: "cloudflare-workers-ai",
+			},
+		]);
+	});
+
+	it("lists the active model first even when it is not available", () => {
+		const current = { provider: "openai", id: "gpt-5.2-codex" };
+		const state = createLegacyModelState(models, current);
+		expect(state?.currentModelId).toBe("openai/gpt-5.2-codex");
+		expect(state?.availableModels[0]).toEqual({
+			modelId: "openai/gpt-5.2-codex",
+			name: "gpt-5.2-codex",
+			description: "openai",
+		});
+	});
+
+	it("is left out when no models are available", () => {
+		expect(createLegacyModelState([], undefined)).toBeUndefined();
 	});
 });
 

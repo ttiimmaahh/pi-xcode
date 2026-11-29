@@ -66,6 +66,29 @@ export function createModelConfigOption(
 	};
 }
 
+export interface LegacyModelState {
+	availableModels: { modelId: string; name: string; description?: string }[];
+	currentModelId: string;
+}
+
+export function createLegacyModelState(
+	available: readonly ModelLike[],
+	current: ModelLike | undefined,
+): LegacyModelState | undefined {
+	const missingCurrent =
+		current && !findModelByValue(available, modelValue(current));
+	const models = missingCurrent ? [current, ...available] : available;
+	if (models.length === 0) return undefined;
+	return {
+		availableModels: models.map((model) => ({
+			modelId: modelValue(model),
+			name: model.name ?? model.id,
+			description: model.provider,
+		})),
+		currentModelId: modelValue(current ?? models[0]!),
+	};
+}
+
 export function createThinkingConfigOption(
 	levels: readonly string[],
 	current: string,

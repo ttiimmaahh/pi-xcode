@@ -7,12 +7,14 @@ import { piEventToAcpUpdates } from "./translators/pi-to-acp.js";
 import { defaultDebugLogPath } from "./util/debug.js";
 import type { DebugLogger, PiXcodeOptions } from "./types.js";
 import {
+	createLegacyModelState,
 	createModelConfigOption,
 	createThinkingConfigOption,
 	findModelByValue,
 	MODEL_CONFIG_ID,
 	THINKING_CONFIG_ID,
 } from "./model-selection.js";
+import type { LegacyModelState } from "./model-selection.js";
 
 type SessionModeId = "default" | "plan";
 
@@ -85,7 +87,7 @@ export class XcodeAgent {
 
 	async newSession(
 		params: acp.NewSessionRequest,
-	): Promise<acp.NewSessionResponse> {
+	): Promise<acp.NewSessionResponse & { models?: LegacyModelState }> {
 		this.logger.log("session/new", {
 			cwd: params.cwd,
 			mcpServerCount: params.mcpServers?.length ?? 0,
@@ -115,7 +117,19 @@ export class XcodeAgent {
 			sessionId: managed.acpSessionId,
 			modes: createSessionModeState("default"),
 			configOptions: this.buildConfigOptions(managed.acpSessionId),
+			models: this.buildLegacyModels(managed.acpSessionId),
 		};
+	}
+
+	async setSessionModelLegacy(
+		params: { sessionId: string; modelId: string },
+	): Promise<Record<string, never>> {
+		this.logger.log("session/set_model", {
+			sessionId: params.sessionId,
+			modelId: params.modelId,
+		});
+		await this.setSessionModel(params.sessionId, params.modelId);
+		return {};
 	}
 
 	async setSessionMode(
@@ -192,6 +206,14 @@ export class XcodeAgent {
 			model: model.id,
 			thinkingLevel: managed.session.thinkingLevel,
 		});
+	}
+
+	private buildLegacyModels(sessionId: string): LegacyModelState | undefined {
+		const managed = this.piSessions.getSession(sessionId);
+		return createLegacyModelState(
+			managed.listAvailableModels(),
+			managed.session.model,
+		);
 	}
 
 	private buildConfigOptions(sessionId: string): acp.SessionConfigOption[] {

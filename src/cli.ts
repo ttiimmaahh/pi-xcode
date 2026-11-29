@@ -102,6 +102,24 @@ function splitProviderModel(
 	};
 }
 
+function parseSetModelParams(params: unknown): {
+	sessionId: string;
+	modelId: string;
+} {
+	const request = params as { sessionId?: unknown; modelId?: unknown } | null;
+	if (
+		!request ||
+		typeof request.sessionId !== "string" ||
+		typeof request.modelId !== "string"
+	) {
+		throw acp.RequestError.invalidParams(
+			undefined,
+			"sessionId and modelId are required",
+		);
+	}
+	return { sessionId: request.sessionId, modelId: request.modelId };
+}
+
 function parseList(value: string): string[] {
 	return value
 		.split(",")
@@ -190,6 +208,9 @@ async function main(): Promise<void> {
 		)
 		.onRequest(session.setConfigOption, ({ params }) =>
 			xcodeAgent.setSessionConfigOption(params),
+		)
+		.onRequest("session/set_model", parseSetModelParams, ({ params }) =>
+			xcodeAgent.setSessionModelLegacy(params),
 		)
 		.onRequest(session.prompt, ({ params }) => xcodeAgent.prompt(params))
 		.onRequest(session.close, ({ params }) => xcodeAgent.closeSession(params))
