@@ -1,4 +1,4 @@
-import type * as acp from "@agentclientprotocol/sdk";
+import type * as acp from "@agentclientprotocol/sdk/unstable";
 import type { AskUserQuestion } from "./ask-user-question.js";
 
 export function askUserQuestionToPermissionRequest(

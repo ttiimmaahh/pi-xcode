@@ -1,4 +1,4 @@
-import type * as acp from "@agentclientprotocol/sdk";
+import type * as acp from "@agentclientprotocol/sdk/unstable";
 import { describeResourceLink } from "../acp/inline-context.js";
 
 export interface PiImageContent {

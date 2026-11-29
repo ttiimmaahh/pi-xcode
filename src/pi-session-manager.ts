@@ -1,3 +1,4 @@
+import type { AcpClient } from "./acp/client.js";
 import {
 	createAgentSessionFromServices,
 	createAgentSessionServices,
@@ -11,7 +12,7 @@ import type {
 	CreateAgentSessionFromServicesOptions,
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type * as acp from "@agentclientprotocol/sdk";
+import type * as acp from "@agentclientprotocol/sdk/unstable";
 import { XcodeMcpManager } from "./mcp/xcode-mcp-manager.js";
 import type { PiXcodeOptions, ThinkingLevel } from "./types.js";
 import type { DebugLogger } from "./types.js";
@@ -35,7 +36,7 @@ export interface ManagedPiSession {
 
 export interface PiSessionManagerHooks {
 	getActiveAcpSessionId(): string | undefined;
-	getConnection(): acp.AgentSideConnection | undefined;
+	getConnection(): AcpClient | undefined;
 	onEnterPlanMode(sessionId: string): Promise<void> | void;
 	onExitPlanApproved(sessionId: string): Promise<void> | void;
 	onExitPlanRejected(sessionId: string): Promise<void> | void;

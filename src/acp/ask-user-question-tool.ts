@@ -1,4 +1,5 @@
-import type * as acp from "@agentclientprotocol/sdk";
+import type * as acp from "@agentclientprotocol/sdk/unstable";
+import type { AcpClient } from "./client.js";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -32,7 +33,7 @@ export interface AskUserQuestionToolDetails {
 export interface AskUserQuestionToolOptions {
 	name?: string;
 	getSessionId(): string | undefined;
-	getConnection(): acp.AgentSideConnection | undefined;
+	getConnection(): AcpClient | undefined;
 }
 
 export function createAskUserQuestionTool(
@@ -87,13 +88,13 @@ export function createAskUserQuestionTool(
 }
 
 async function askWithElicitationIfAvailable(
-	connection: acp.AgentSideConnection,
+	connection: AcpClient,
 	sessionId: string,
 	toolCallId: string,
 	questions: ReturnType<typeof extractAskUserQuestions>,
 ): Promise<{ cancelled: boolean; answers: Record<string, string> }> {
 	try {
-		const response = await connection.unstable_createElicitation(
+		const response = await connection.createElicitation(
 			askUserQuestionsToElicitationRequest(questions, sessionId, toolCallId),
 		);
 		return applyAskUserQuestionResponse(response, questions);

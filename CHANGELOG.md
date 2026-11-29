@@ -13,7 +13,7 @@
 ### Changed
 
 - Update `@earendil-works/pi-coding-agent` from `^0.80.10` to `^1.7.0`. The old SDK did not know newer models, which was one cause of the fallback.
-- Pin `@agentclientprotocol/sdk` to `~1.1.0`. 1.9.0 changes the unstable elicitation API this adapter uses.
+- Update `@agentclientprotocol/sdk` from `^1.1.0` to `~2.12.0`. 2.x removed the old `AgentSideConnection` API, so the adapter now uses the `agent()` app builder and a small `AcpClient` wrapper (`src/acp/client.ts`). Imports use the `/unstable` entrypoint because session config options and elicitation are unstable ACP features.
 - Accept `max` as a `--thinking` level.
 
 ## 0.2.4 - 2026-07-17

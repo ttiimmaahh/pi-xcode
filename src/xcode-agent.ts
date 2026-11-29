@@ -1,4 +1,5 @@
-import * as acp from "@agentclientprotocol/sdk";
+import * as acp from "@agentclientprotocol/sdk/unstable";
+import type { AcpClient } from "./acp/client.js";
 import { PiSessionManager } from "./pi-session-manager.js";
 import type { ManagedPiSession } from "./pi-session-manager.js";
 import { acpPromptToPiPrompt } from "./translators/acp-to-pi.js";
@@ -15,9 +16,9 @@ import {
 
 type SessionModeId = "default" | "plan";
 
-export class XcodeAgent implements acp.Agent {
+export class XcodeAgent {
 	private readonly piSessions: PiSessionManager;
-	private connection: acp.AgentSideConnection | undefined;
+	private connection: AcpClient | undefined;
 	private readonly cancelledPrompts = new Set<string>();
 	private readonly sessionModes = new Map<string, SessionModeId>();
 	private readonly toolsBeforePlanMode = new Map<string, string[]>();
@@ -39,7 +40,7 @@ export class XcodeAgent implements acp.Agent {
 		});
 	}
 
-	attachConnection(connection: acp.AgentSideConnection): void {
+	attachConnection(connection: AcpClient): void {
 		this.connection = connection;
 	}
 
@@ -98,10 +99,17 @@ export class XcodeAgent implements acp.Agent {
 			});
 		}
 
-		const managed = await this.piSessions.createSession(
-			params.cwd,
-			params.mcpServers,
-		);
+		let managed: ManagedPiSession;
+		try {
+			managed = await this.piSessions.createSession(
+				params.cwd,
+				params.mcpServers,
+			);
+		} catch (error) {
+			if (error instanceof acp.RequestError) throw error;
+			const message = error instanceof Error ? error.message : String(error);
+			throw acp.RequestError.invalidParams({ cwd: params.cwd }, message);
+		}
 		this.sessionModes.set(managed.acpSessionId, "default");
 		return {
 			sessionId: managed.acpSessionId,
@@ -457,7 +465,7 @@ export class XcodeAgent implements acp.Agent {
 		});
 	}
 
-	private requireConnection(): acp.AgentSideConnection {
+	private requireConnection(): AcpClient {
 		if (!this.connection)
 			throw new Error("ACP connection has not been attached");
 		return this.connection;

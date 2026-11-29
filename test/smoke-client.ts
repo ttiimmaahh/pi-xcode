@@ -1,6 +1,6 @@
 /// <reference types="node" />
 
-import * as acp from "@agentclientprotocol/sdk";
+import * as acp from "@agentclientprotocol/sdk/unstable";
 import { spawn } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import { once } from "node:events";

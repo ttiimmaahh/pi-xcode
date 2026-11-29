@@ -1,4 +1,6 @@
+import * as acp from "@agentclientprotocol/sdk/unstable";
 import { describe, expect, it } from "vitest";
+import type { AcpClient } from "../src/acp/client.js";
 import { createAskUserQuestionTool } from "../src/acp/ask-user-question-tool.js";
 import { createEnterPlanModeTool } from "../src/acp/enter-plan-mode-tool.js";
 import {
@@ -20,15 +22,17 @@ import { piEventToAcpUpdates } from "../src/translators/pi-to-acp.js";
 
 describe("AskUserQuestion ACP elicitation bridge", () => {
 	it("uses the snake_case Pi tool name by default", async () => {
+		const connection: AcpClient = {
+			createElicitation: async () => ({
+				action: "accept",
+				content: { question_0: "Concise" },
+			}),
+			requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+			sessionUpdate: async () => {},
+		};
 		const tool = createAskUserQuestionTool({
 			getSessionId: () => "session-1",
-			getConnection: () =>
-				({
-					unstable_createElicitation: async () => ({
-						action: "accept",
-						content: { question_0: "Concise" },
-					}),
-				}) as never,
+			getConnection: () => connection,
 		});
 		expect(tool.name).toBe("ask_user_question");
 		const result = await tool.execute(
@@ -49,16 +53,53 @@ describe("AskUserQuestion ACP elicitation bridge", () => {
 	});
 
 	it("falls back to manual chat instructions when elicitation is unavailable", async () => {
+		const connection: AcpClient = {
+			createElicitation: async () => {
+				throw new Error("Method not supported by client: elicitation/create");
+			},
+			requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+			sessionUpdate: async () => {},
+		};
 		const tool = createAskUserQuestionTool({
 			getSessionId: () => "session-1",
-			getConnection: () =>
-				({
-					unstable_createElicitation: async () => {
-						throw new Error(
-							"Method not supported by client: elicitation/create",
-						);
+			getConnection: () => connection,
+		});
+		const result = await tool.execute(
+			"tool-1",
+			{
+				questions: [
+					{
+						question: "Style?",
+						options: [
+							{ label: "Concise", description: "Short" },
+							{ label: "Detailed", description: "More context" },
+						],
 					},
-				}) as never,
+				],
+			},
+			undefined,
+			undefined,
+			{} as never,
+		);
+		expect(result.details?.answers["Manual response needed"]).toContain(
+			"Rich Q&A UI is not available",
+		);
+		expect(
+			result.content[0]?.type === "text" ? result.content[0].text : "",
+		).toContain("Style?");
+	});
+
+	it("falls back to manual chat instructions when the client rejects the elicitation method", async () => {
+		const connection: AcpClient = {
+			createElicitation: async () => {
+				throw acp.RequestError.methodNotFound("elicitation/create");
+			},
+			requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+			sessionUpdate: async () => {},
+		};
+		const tool = createAskUserQuestionTool({
+			getSessionId: () => "session-1",
+			getConnection: () => connection,
 		});
 		const result = await tool.execute(
 			"tool-1",
@@ -172,14 +213,16 @@ describe("ExitPlanMode ACP switch-mode bridge", () => {
 
 	it("returns implementation instructions when the user approves", async () => {
 		let approvedSession: string | undefined;
+		const connection: AcpClient = {
+			createElicitation: async () => ({ action: "cancel" }),
+			requestPermission: async () => ({
+				outcome: { outcome: "selected", optionId: "default" },
+			}),
+			sessionUpdate: async () => {},
+		};
 		const tool = createExitPlanModeTool({
 			getSessionId: () => "session-1",
-			getConnection: () =>
-				({
-					requestPermission: async () => ({
-						outcome: { outcome: "selected", optionId: "default" },
-					}),
-				}) as never,
+			getConnection: () => connection,
 			onApproved: (sessionId) => {
 				approvedSession = sessionId;
 			},
@@ -222,14 +265,16 @@ describe("diff artifacts", () => {
 describe("TodoWrite ACP plan bridge", () => {
 	it("sends ACP plan updates for Claude-compatible TodoWrite calls", async () => {
 		const updates: unknown[] = [];
+		const connection: AcpClient = {
+			createElicitation: async () => ({ action: "cancel" }),
+			requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+			sessionUpdate: async (notification) => {
+				updates.push(notification);
+			},
+		};
 		const tool = createTodoWriteTool({
 			getSessionId: () => "session-1",
-			getConnection: () =>
-				({
-					sessionUpdate: async (notification: unknown) => {
-						updates.push(notification);
-					},
-				}) as never,
+			getConnection: () => connection,
 		});
 		const result = await tool.execute(
 			"tool-1",

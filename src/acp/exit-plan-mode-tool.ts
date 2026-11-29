@@ -1,4 +1,5 @@
-import type * as acp from "@agentclientprotocol/sdk";
+import type * as acp from "@agentclientprotocol/sdk/unstable";
+import type { AcpClient } from "./client.js";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
@@ -17,7 +18,7 @@ export interface ExitPlanModeToolDetails {
 export interface ExitPlanModeToolOptions {
 	name?: string;
 	getSessionId(): string | undefined;
-	getConnection(): acp.AgentSideConnection | undefined;
+	getConnection(): AcpClient | undefined;
 	onApproved(sessionId: string): Promise<void> | void;
 	onRejected(sessionId: string): Promise<void> | void;
 }
