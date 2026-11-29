@@ -23,6 +23,7 @@ export class XcodeAgent {
 	private connection: AcpClient | undefined;
 	private readonly cancelledPrompts = new Set<string>();
 	private readonly sessionModes = new Map<string, SessionModeId>();
+	private readonly sessionSubscriptions = new Map<string, () => void>();
 	private readonly toolsBeforePlanMode = new Map<string, string[]>();
 	private activePromptSessionId: string | undefined;
 
@@ -39,6 +40,14 @@ export class XcodeAgent {
 			onEnterPlanMode: (sessionId) => this.activatePlanMode(sessionId),
 			onExitPlanApproved: (sessionId) => this.activateDefaultMode(sessionId),
 			onExitPlanRejected: (sessionId) => this.activatePlanMode(sessionId),
+			onNotify: (sessionId, message, type) => {
+				void this.sendUpdate(
+					createVisiblePiErrorUpdate(
+						sessionId,
+						formatExtensionNotice(message, type),
+					),
+				);
+			},
 		});
 	}
 
@@ -112,6 +121,7 @@ export class XcodeAgent {
 			const message = error instanceof Error ? error.message : String(error);
 			throw acp.RequestError.invalidParams({ cwd: params.cwd }, message);
 		}
+		this.subscribeSession(managed);
 		this.sessionModes.set(managed.acpSessionId, "default");
 		return {
 			sessionId: managed.acpSessionId,
@@ -236,7 +246,7 @@ export class XcodeAgent {
 	}
 
 	async prompt(params: acp.PromptRequest): Promise<acp.PromptResponse> {
-		const connection = this.requireConnection();
+		this.requireConnection();
 		const managed = this.piSessions.getSession(params.sessionId);
 		const prompt = acpPromptToPiPrompt(params.prompt);
 		const planRequest = detectPlanRequest(prompt.text);
@@ -250,46 +260,30 @@ export class XcodeAgent {
 		}
 		this.cancelledPrompts.delete(params.sessionId);
 
-		const sendUpdate = (notification: acp.SessionNotification) => {
-			this.logger.log(
-				"ACP session/update",
-				summarizeSessionNotification(notification),
-			);
-			return connection.sessionUpdate(notification).catch((error) => {
-				this.logger.error("Failed to send ACP session/update", error);
-			});
-		};
-
-		const unsubscribe = managed.session.subscribe((event) => {
-			for (const notification of piEventToAcpUpdates(
-				params.sessionId,
-				event,
-				managed.cwd,
-			)) {
-				void sendUpdate(notification);
-			}
-		});
-
 		try {
 			this.activePromptSessionId = params.sessionId;
 			const promptText =
 				mode === "plan" ? createPlanModePrompt(planRequest.text) : prompt.text;
+			const busy = managed.session.isStreaming;
 			this.logger.log("session/prompt", {
 				sessionId: params.sessionId,
 				mode,
 				isPlanRequest: planRequest.isPlanRequest,
+				busy,
 				textLength: promptText.length,
 				imageCount: prompt.images.length,
 			});
 			await managed.session.prompt(promptText, {
 				images: prompt.images,
 				source: "rpc",
+				...(busy ? { streamingBehavior: "followUp" as const } : {}),
 			});
+			if (busy) await managed.session.waitForIdle();
 			const lastMessage = managed.session.state.messages.at(-1);
 			const piStopReason =
 				lastMessage?.role === "assistant" ? lastMessage.stopReason : undefined;
 			if (lastMessage?.role === "assistant" && piStopReason === "error") {
-				await sendUpdate(
+				await this.sendUpdate(
 					createVisiblePiErrorUpdate(
 						params.sessionId,
 						formatVisiblePiError(
@@ -304,7 +298,6 @@ export class XcodeAgent {
 					params.sessionId,
 					managed,
 					assistantMessageText(lastMessage),
-					sendUpdate,
 				);
 			}
 			const stopReason = this.cancelledPrompts.has(params.sessionId)
@@ -329,7 +322,7 @@ export class XcodeAgent {
 				return { stopReason: "cancelled" };
 			}
 			this.logger.error("Pi prompt failed", error);
-			await sendUpdate(
+			await this.sendUpdate(
 				createVisiblePiErrorUpdate(
 					params.sessionId,
 					formatVisiblePiError(managed, errorMessage(error), this.debugLogPath),
@@ -337,7 +330,6 @@ export class XcodeAgent {
 			);
 			return { stopReason: "end_turn" };
 		} finally {
-			unsubscribe();
 			if (this.activePromptSessionId === params.sessionId) {
 				this.activePromptSessionId = undefined;
 			}
@@ -356,6 +348,7 @@ export class XcodeAgent {
 	): Promise<acp.CloseSessionResponse> {
 		this.logger.log("session/close", { sessionId: params.sessionId });
 		this.cancelledPrompts.add(params.sessionId);
+		this.unsubscribeSession(params.sessionId);
 		this.sessionModes.delete(params.sessionId);
 		this.toolsBeforePlanMode.delete(params.sessionId);
 		await this.piSessions.closeSession(params.sessionId);
@@ -363,7 +356,42 @@ export class XcodeAgent {
 	}
 
 	async dispose(): Promise<void> {
+		for (const sessionId of [...this.sessionSubscriptions.keys()]) {
+			this.unsubscribeSession(sessionId);
+		}
 		await this.piSessions.dispose();
+	}
+
+	private sendUpdate(notification: acp.SessionNotification): Promise<void> {
+		this.logger.log(
+			"ACP session/update",
+			summarizeSessionNotification(notification),
+		);
+		if (!this.connection) return Promise.resolve();
+		return this.connection.sessionUpdate(notification).catch((error) => {
+			this.logger.error("Failed to send ACP session/update", error);
+		});
+	}
+
+	private subscribeSession(managed: ManagedPiSession): void {
+		const sessionId = managed.acpSessionId;
+		const unsubscribe = managed.session.subscribe((event) => {
+			for (const notification of piEventToAcpUpdates(
+				sessionId,
+				event,
+				managed.cwd,
+			)) {
+				void this.sendUpdate(notification);
+			}
+		});
+		this.sessionSubscriptions.set(sessionId, unsubscribe);
+	}
+
+	private unsubscribeSession(sessionId: string): void {
+		const unsubscribe = this.sessionSubscriptions.get(sessionId);
+		if (!unsubscribe) return;
+		unsubscribe();
+		this.sessionSubscriptions.delete(sessionId);
 	}
 
 	private async sendCurrentModeUpdate(
@@ -417,12 +445,11 @@ export class XcodeAgent {
 		sessionId: string,
 		managed: ManagedPiSession,
 		planText: string,
-		sendUpdate: (notification: acp.SessionNotification) => Promise<void>,
 	): Promise<void> {
 		const plan = extractPlan(planText);
 		if (!plan) return;
 
-		await sendUpdate({
+		await this.sendUpdate({
 			sessionId,
 			update: {
 				sessionUpdate: "plan",
@@ -475,7 +502,7 @@ export class XcodeAgent {
 
 		this.sessionModes.set(sessionId, "default");
 		this.exitPlanMode(managed);
-		await sendUpdate({
+		await this.sendUpdate({
 			sessionId,
 			update: {
 				sessionUpdate: "current_mode_update",
@@ -766,6 +793,15 @@ function createVisiblePiErrorUpdate(
 			content: { type: "text", text },
 		},
 	};
+}
+
+function formatExtensionNotice(
+	message: string,
+	type: "info" | "warning" | "error" | undefined,
+): string {
+	if (type === "warning") return `Warning: ${message}`;
+	if (type === "error") return `Error: ${message}`;
+	return message;
 }
 
 function formatVisiblePiError(

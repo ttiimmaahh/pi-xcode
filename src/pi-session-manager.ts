@@ -40,6 +40,11 @@ export interface PiSessionManagerHooks {
 	onEnterPlanMode(sessionId: string): Promise<void> | void;
 	onExitPlanApproved(sessionId: string): Promise<void> | void;
 	onExitPlanRejected(sessionId: string): Promise<void> | void;
+	onNotify?(
+		sessionId: string,
+		message: string,
+		type?: "info" | "warning" | "error",
+	): void;
 }
 
 export class PiSessionManager {
@@ -170,6 +175,20 @@ export class PiSessionManager {
 			await createAgentSessionFromServices(createOptions);
 		if (modelFallbackMessage)
 			this.logger.log("Pi model fallback", { message: modelFallbackMessage });
+
+		const baseUi = session.extensionRunner.getUIContext();
+		await session.bindExtensions({
+			mode: "rpc",
+			uiContext: {
+				...baseUi,
+				notify: (message, type) =>
+					this.hooks?.onNotify?.(session.sessionId, message, type),
+			},
+		});
+		this.logger.log("Bound Pi extensions", {
+			acpSessionId: session.sessionId,
+			mode: "rpc",
+		});
 
 		const managed: ManagedPiSession = {
 			acpSessionId: session.sessionId,
