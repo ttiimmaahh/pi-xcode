@@ -101,9 +101,9 @@ export function applyAskUserQuestionResponse(
 	questions: AskUserQuestion[],
 ): { cancelled: boolean; answers: Record<string, string> } {
 	if (response.action === "cancel") return { cancelled: true, answers: {} };
-	if (response.action === "decline") return { cancelled: false, answers: {} };
+	if (response.action !== "accept") return { cancelled: false, answers: {} };
 
-	const content = response.content ?? {};
+	const content = (response as acp.ElicitationAcceptAction).content ?? {};
 	const answers: Record<string, string> = {};
 	for (const [index, question] of questions.entries()) {
 		const custom = content[questionCustomFieldKey(index)];
