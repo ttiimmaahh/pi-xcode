@@ -1,4 +1,4 @@
-import type * as acp from "@agentclientprotocol/sdk/unstable";
+import type * as acp from "@agentclientprotocol/sdk";
 import { ensureAbsolutePath } from "../util/paths.js";
 
 export function toolDiffContent(

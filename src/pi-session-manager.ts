@@ -12,7 +12,7 @@ import type {
 	CreateAgentSessionFromServicesOptions,
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type * as acp from "@agentclientprotocol/sdk/unstable";
+import type * as acp from "@agentclientprotocol/sdk";
 import { XcodeMcpManager } from "./mcp/xcode-mcp-manager.js";
 import type { PiXcodeOptions, ThinkingLevel } from "./types.js";
 import type { DebugLogger } from "./types.js";

@@ -1,4 +1,4 @@
-import type * as acp from "@agentclientprotocol/sdk/unstable";
+import type * as acp from "@agentclientprotocol/sdk";
 import { fileUriToPath } from "../util/paths.js";
 
 export function describeResourceLink(link: acp.ResourceLink): string {

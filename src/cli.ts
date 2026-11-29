@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import * as acp from "@agentclientprotocol/sdk/unstable";
+import * as acp from "@agentclientprotocol/sdk";
 import { readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import { createDebugLogger, defaultDebugLogPath } from "./util/debug.js";

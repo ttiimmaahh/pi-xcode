@@ -1,4 +1,4 @@
-import * as acp from "@agentclientprotocol/sdk/unstable";
+import * as acp from "@agentclientprotocol/sdk";
 
 export interface AcpClient {
 	sessionUpdate(params: acp.SessionNotification): Promise<void>;

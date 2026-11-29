@@ -1,4 +1,4 @@
-import type * as acp from "@agentclientprotocol/sdk/unstable";
+import type * as acp from "@agentclientprotocol/sdk";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { toolDiffContent } from "../acp/diff-artifacts.js";
 import { planEntriesFromToolInput } from "../acp/plan-progress.js";

@@ -1,4 +1,4 @@
-import type * as acp from "@agentclientprotocol/sdk/unstable";
+import type * as acp from "@agentclientprotocol/sdk";
 
 export interface AskUserQuestionInput {
 	questions?: AskUserQuestion[];

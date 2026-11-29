@@ -1,4 +1,4 @@
-import type * as acp from "@agentclientprotocol/sdk/unstable";
+import type * as acp from "@agentclientprotocol/sdk";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { connectXcodeMcpServer } from "./xcode-mcp-client.js";
 import type { ConnectedXcodeMcpServer } from "./xcode-mcp-client.js";

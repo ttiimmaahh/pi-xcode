@@ -1,4 +1,4 @@
-import * as acp from "@agentclientprotocol/sdk/unstable";
+import * as acp from "@agentclientprotocol/sdk";
 import { describe, expect, it } from "vitest";
 import type { AcpClient } from "../src/acp/client.js";
 import { createAskUserQuestionTool } from "../src/acp/ask-user-question-tool.js";

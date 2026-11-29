@@ -1,4 +1,4 @@
-import * as acp from "@agentclientprotocol/sdk/unstable";
+import * as acp from "@agentclientprotocol/sdk";
 import type { AcpClient } from "./acp/client.js";
 import { PiSessionManager } from "./pi-session-manager.js";
 import type { ManagedPiSession } from "./pi-session-manager.js";
@@ -693,7 +693,6 @@ function summarizeMcpServers(
 			};
 		}
 		if ("url" in server) return { ...base, url: server.url };
-		if ("id" in server) return { ...base, id: server.id };
 		return base;
 	});
 }
