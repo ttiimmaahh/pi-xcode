@@ -4,6 +4,21 @@ import { PiSessionManager } from "./pi-session-manager.js";
 import type { ManagedPiSession } from "./pi-session-manager.js";
 import { acpPromptToPiPrompt } from "./translators/acp-to-pi.js";
 import { piEventToAcpUpdates } from "./translators/pi-to-acp.js";
+import {
+	parseSubagentSnapshot,
+	SUBAGENT_WIDGET_KEY,
+	SubagentProgressTracker,
+	toolStatusFor,
+} from "./acp/subagent-progress.js";
+import {
+	SubagentFileChanges,
+	type SubagentRunOutcome,
+} from "./acp/subagent-file-changes.js";
+import {
+	availableCommands,
+	sessionTitle,
+	usageUpdate,
+} from "./acp/session-extras.js";
 import { defaultDebugLogPath } from "./util/debug.js";
 import type { DebugLogger, PiXcodeOptions } from "./types.js";
 import {
@@ -18,6 +33,11 @@ import type { LegacyModelState } from "./model-selection.js";
 
 type SessionModeId = "default" | "plan";
 
+const SUBAGENT_HOLD_RECHECK_MS = 5000;
+const SUBAGENT_STALE_MS = 10 * 60 * 1000;
+const SUBAGENT_REPORT_GRACE_MS = 2000;
+const STEER_WINDOW_MS = 1500;
+
 export class XcodeAgent {
 	private readonly piSessions: PiSessionManager;
 	private connection: AcpClient | undefined;
@@ -25,7 +45,21 @@ export class XcodeAgent {
 	private readonly sessionModes = new Map<string, SessionModeId>();
 	private readonly sessionSubscriptions = new Map<string, () => void>();
 	private readonly toolsBeforePlanMode = new Map<string, string[]>();
-	private activePromptSessionId: string | undefined;
+	private readonly subagentProgress = new SubagentProgressTracker();
+	private readonly livePrompts = new Map<string, number>();
+	private clientSupportsSubagents = false;
+	private clientCanEditFiles = false;
+	private readonly titledSessions = new Set<string>();
+	private readonly subagentFiles = new SubagentFileChanges({
+		isLive: (sessionId) => this.livePrompts.has(sessionId),
+		useChildSessions: () => this.clientSupportsSubagents,
+		send: (notification) => void this.sendUpdate(notification),
+	});
+	private readonly subagentHolds = new Map<string, Set<() => void>>();
+	private readonly pendingAborts = new Map<string, NodeJS.Timeout>();
+	private readonly promptDetachers = new Map<string, () => void>();
+	private readonly runningAborts = new Map<string, Promise<void>>();
+	private readonly holdForSubagentsEnabled: boolean;
 
 	private readonly debugLogPath: string;
 
@@ -34,9 +68,10 @@ export class XcodeAgent {
 		private readonly logger: DebugLogger,
 	) {
 		this.debugLogPath = options.debugLogPath ?? defaultDebugLogPath();
+		this.holdForSubagentsEnabled = !options.noSubagentHold;
 		this.piSessions = new PiSessionManager(options, logger, {
-			getActiveAcpSessionId: () => this.activePromptSessionId,
 			getConnection: () => this.connection,
+			clientCanEditFiles: () => this.clientCanEditFiles,
 			onEnterPlanMode: (sessionId) => this.activatePlanMode(sessionId),
 			onExitPlanApproved: (sessionId) => this.activateDefaultMode(sessionId),
 			onExitPlanRejected: (sessionId) => this.activatePlanMode(sessionId),
@@ -48,7 +83,48 @@ export class XcodeAgent {
 					),
 				);
 			},
+			onWidget: (sessionId, key, content) => {
+				if (key !== SUBAGENT_WIDGET_KEY) return;
+				if (!this.sessionSubscriptions.has(sessionId)) return;
+				const snapshot = parseSubagentSnapshot(content);
+				if (!snapshot && content !== undefined) return;
+				const live = this.livePrompts.has(sessionId);
+				const notifications = this.subagentProgress.update(
+					sessionId,
+					snapshot,
+					live,
+				);
+				for (const notification of notifications) {
+					void this.sendUpdate(notification);
+				}
+				this.syncSubagentFiles(sessionId, snapshot?.runs ?? []);
+				if (this.subagentProgress.hasRunning(sessionId)) return;
+				this.releaseHolds(sessionId);
+			},
 		});
+	}
+
+	private syncSubagentFiles(
+		sessionId: string,
+		runs: Array<{ id?: unknown; label?: unknown; state?: unknown }>,
+	): void {
+		const managed = this.piSessions.findSession(sessionId);
+		if (!managed) return;
+		const refs = runs.flatMap((run) =>
+			typeof run.id === "string" && run.id
+				? [
+						{
+							id: run.id,
+							label:
+								typeof run.label === "string" && run.label
+									? run.label
+									: "Subagent",
+							outcome: runOutcome(run.state),
+						},
+					]
+				: [],
+		);
+		this.subagentFiles.sync(sessionId, managed.cwd, refs);
 	}
 
 	attachConnection(connection: AcpClient): void {
@@ -58,6 +134,9 @@ export class XcodeAgent {
 	async initialize(
 		params: acp.InitializeRequest,
 	): Promise<acp.InitializeResponse> {
+		this.clientSupportsSubagents = params.clientCapabilities?.subagents != null;
+		const fs = params.clientCapabilities?.fs;
+		this.clientCanEditFiles = Boolean(fs?.readTextFile && fs?.writeTextFile);
 		const response: acp.InitializeResponse = {
 			protocolVersion: acp.PROTOCOL_VERSION,
 			agentCapabilities: {
@@ -123,6 +202,7 @@ export class XcodeAgent {
 		}
 		this.subscribeSession(managed);
 		this.sessionModes.set(managed.acpSessionId, "default");
+		setImmediate(() => this.sendAvailableCommands(managed));
 		return {
 			sessionId: managed.acpSessionId,
 			modes: createSessionModeState("default"),
@@ -216,6 +296,7 @@ export class XcodeAgent {
 			model: model.id,
 			thinkingLevel: managed.session.thinkingLevel,
 		});
+		this.sendUsage(managed);
 	}
 
 	private buildLegacyModels(sessionId: string): LegacyModelState | undefined {
@@ -248,6 +329,7 @@ export class XcodeAgent {
 	async prompt(params: acp.PromptRequest): Promise<acp.PromptResponse> {
 		this.requireConnection();
 		const managed = this.piSessions.getSession(params.sessionId);
+		const holdResolvers = new Set<() => void>();
 		const prompt = acpPromptToPiPrompt(params.prompt);
 		const planRequest = detectPlanRequest(prompt.text);
 		let mode = this.sessionModes.get(params.sessionId) ?? "default";
@@ -259,29 +341,48 @@ export class XcodeAgent {
 			this.enterPlanMode(managed);
 		}
 		this.cancelledPrompts.delete(params.sessionId);
+		const runningAbort = this.runningAborts.get(params.sessionId);
+		if (runningAbort) await runningAbort;
 
 		try {
-			this.activePromptSessionId = params.sessionId;
+			this.livePrompts.set(
+				params.sessionId,
+				(this.livePrompts.get(params.sessionId) ?? 0) + 1,
+			);
+			for (const notification of this.subagentProgress.resume(
+				params.sessionId,
+			)) {
+				void this.sendUpdate(notification);
+			}
+			this.subagentFiles.drain(params.sessionId);
+			this.sendFirstTitle(
+				managed,
+				planRequest.isPlanRequest ? planRequest.text : prompt.text,
+			);
 			const promptText =
 				mode === "plan" ? createPlanModePrompt(planRequest.text) : prompt.text;
+			const interrupted = this.takePendingAbort(params.sessionId);
 			const busy = managed.session.isStreaming;
 			this.logger.log("session/prompt", {
 				sessionId: params.sessionId,
 				mode,
 				isPlanRequest: planRequest.isPlanRequest,
 				busy,
+				steer: busy,
+				interrupted,
 				textLength: promptText.length,
 				imageCount: prompt.images.length,
 			});
-			await managed.session.prompt(promptText, {
-				images: prompt.images,
-				source: "rpc",
-				...(busy ? { streamingBehavior: "followUp" as const } : {}),
-			});
-			if (busy) await managed.session.waitForIdle();
-			const lastMessage = managed.session.state.messages.at(-1);
-			const piStopReason =
-				lastMessage?.role === "assistant" ? lastMessage.stopReason : undefined;
+			const turn = runPiTurn(managed, promptText, prompt.images);
+			const detached = await this.waitUnlessDetached(params.sessionId, turn);
+			if (detached) {
+				this.logger.log("session/prompt detached for steering", {
+					sessionId: params.sessionId,
+				});
+				return { stopReason: "cancelled" };
+			}
+			let lastMessage = managed.session.state.messages.at(-1);
+			let piStopReason = getPiStopReason(managed);
 			if (lastMessage?.role === "assistant" && piStopReason === "error") {
 				await this.sendUpdate(
 					createVisiblePiErrorUpdate(
@@ -300,6 +401,11 @@ export class XcodeAgent {
 					assistantMessageText(lastMessage),
 				);
 			}
+			if (this.holdForSubagentsEnabled) {
+				await this.holdForSubagents(params.sessionId, managed, holdResolvers);
+			}
+			lastMessage = managed.session.state.messages.at(-1);
+			piStopReason = getPiStopReason(managed);
 			const stopReason = this.cancelledPrompts.has(params.sessionId)
 				? "cancelled"
 				: mapPiStopReason(piStopReason);
@@ -330,17 +436,180 @@ export class XcodeAgent {
 			);
 			return { stopReason: "end_turn" };
 		} finally {
-			if (this.activePromptSessionId === params.sessionId) {
-				this.activePromptSessionId = undefined;
-			}
 			this.cancelledPrompts.delete(params.sessionId);
+			this.endLivePrompt(params.sessionId);
+			this.dropHoldResolvers(params.sessionId, holdResolvers);
 		}
 	}
 
+	private endLivePrompt(sessionId: string): void {
+		const count = (this.livePrompts.get(sessionId) ?? 1) - 1;
+		if (count > 0) {
+			this.livePrompts.set(sessionId, count);
+			return;
+		}
+		this.subagentFiles.drain(sessionId);
+		this.livePrompts.delete(sessionId);
+		for (const notification of this.subagentProgress.pause(sessionId)) {
+			void this.sendUpdate(notification);
+		}
+	}
+
+	private async waitUnlessDetached(
+		sessionId: string,
+		work: Promise<void>,
+	): Promise<boolean> {
+		work.catch(() => {});
+		let detach = () => {};
+		const detached = new Promise<boolean>((resolve) => {
+			detach = () => resolve(true);
+		});
+		this.promptDetachers.set(sessionId, detach);
+		try {
+			return await Promise.race([work.then(() => false), detached]);
+		} finally {
+			if (this.promptDetachers.get(sessionId) === detach) {
+				this.promptDetachers.delete(sessionId);
+			}
+		}
+	}
+
+	private deferAbort(sessionId: string): void {
+		if (this.pendingAborts.has(sessionId)) return;
+		const timer = setTimeout(() => {
+			this.pendingAborts.delete(sessionId);
+			this.abortAfterWindow(sessionId);
+		}, STEER_WINDOW_MS);
+		this.pendingAborts.set(sessionId, timer);
+		this.promptDetachers.get(sessionId)?.();
+	}
+
+	private abortAfterWindow(sessionId: string): void {
+		this.logger.log("session/cancel abort", { sessionId });
+		const run = this.piSessions
+			.abortSession(sessionId)
+			.catch((error) => this.logger.error("Pi abort failed", error))
+			.finally(() => {
+				this.runningAborts.delete(sessionId);
+			});
+		this.runningAborts.set(sessionId, run);
+	}
+
+	private takePendingAbort(sessionId: string): boolean {
+		if (!this.pendingAborts.has(sessionId)) return false;
+		this.clearPendingAbort(sessionId);
+		return true;
+	}
+
+	private clearPendingAbort(sessionId: string): void {
+		const timer = this.pendingAborts.get(sessionId);
+		if (!timer) return;
+		clearTimeout(timer);
+		this.pendingAborts.delete(sessionId);
+	}
+
+	private async holdForSubagents(
+		sessionId: string,
+		managed: ManagedPiSession,
+		holdResolvers: Set<() => void>,
+	): Promise<void> {
+		if (this.cancelledPrompts.has(sessionId)) return;
+		if (!this.subagentProgress.hasRunning(sessionId)) return;
+		this.logger.log("session/prompt holding for subagents", { sessionId });
+		while (
+			!this.cancelledPrompts.has(sessionId) &&
+			this.subagentProgress.hasRunning(sessionId)
+		) {
+			if (this.subagentHoldIsStale(sessionId, managed)) {
+				this.logger.log("session/prompt hold went stale", { sessionId });
+				return;
+			}
+			const released = await this.waitForHoldRelease(sessionId, holdResolvers);
+			if (!released) continue;
+			if (this.cancelledPrompts.has(sessionId)) {
+				this.logger.log("session/prompt hold released by cancel", {
+					sessionId,
+				});
+				return;
+			}
+			await waitForSubagentsToReport();
+			await managed.session.waitForIdle();
+			this.logger.log("session/prompt hold finished", { sessionId });
+		}
+	}
+
+	private subagentHoldIsStale(
+		sessionId: string,
+		managed: ManagedPiSession,
+	): boolean {
+		if (managed.session.isStreaming) return false;
+		return this.subagentProgress.msSinceProgress(sessionId) > SUBAGENT_STALE_MS;
+	}
+
+	private async waitForHoldRelease(
+		sessionId: string,
+		holdResolvers: Set<() => void>,
+	): Promise<boolean> {
+		let wake = () => {};
+		const holdPromise = new Promise<boolean>((resolve) => {
+			wake = () => resolve(true);
+			holdResolvers.add(wake);
+			this.addHold(sessionId, wake);
+		});
+		const released = await Promise.race([
+			holdPromise,
+			sleep(SUBAGENT_HOLD_RECHECK_MS).then(() => false),
+		]);
+		holdResolvers.delete(wake);
+		this.removeHold(sessionId, wake);
+		return released;
+	}
+
+	private addHold(sessionId: string, resolver: () => void): void {
+		let resolvers = this.subagentHolds.get(sessionId);
+		if (!resolvers) {
+			resolvers = new Set();
+			this.subagentHolds.set(sessionId, resolvers);
+		}
+		resolvers.add(resolver);
+	}
+
+	private removeHold(sessionId: string, resolver: () => void): void {
+		const resolvers = this.subagentHolds.get(sessionId);
+		if (!resolvers) return;
+		resolvers.delete(resolver);
+		if (resolvers.size === 0) this.subagentHolds.delete(sessionId);
+	}
+
+	private dropHoldResolvers(
+		sessionId: string,
+		resolvers: Iterable<() => void>,
+	): void {
+		for (const resolver of resolvers) this.removeHold(sessionId, resolver);
+	}
+
+	private releaseHolds(sessionId: string): void {
+		const resolvers = this.subagentHolds.get(sessionId);
+		if (!resolvers) return;
+		this.subagentHolds.delete(sessionId);
+		for (const resolver of resolvers) resolver();
+	}
+
 	async cancel(params: acp.CancelNotification): Promise<void> {
-		this.logger.log("session/cancel", { sessionId: params.sessionId });
-		this.cancelledPrompts.add(params.sessionId);
-		await this.piSessions.abortSession(params.sessionId);
+		const sessionId = params.sessionId;
+		this.logger.log("session/cancel", { sessionId });
+		this.cancelledPrompts.add(sessionId);
+		if (this.subagentHolds.has(sessionId)) {
+			this.logger.log("session/cancel released subagent hold", { sessionId });
+			this.releaseHolds(sessionId);
+		}
+		const managed = this.piSessions.findSession(sessionId);
+		if (!managed?.session.isStreaming) return;
+		this.logger.log("session/cancel deferred for steering", {
+			sessionId,
+			windowMs: STEER_WINDOW_MS,
+		});
+		this.deferAbort(sessionId);
 	}
 
 	async closeSession(
@@ -380,14 +649,63 @@ export class XcodeAgent {
 				sessionId,
 				event,
 				managed.cwd,
+				(toolName) => managed.mcpManager?.canonicalToolName(toolName),
 			)) {
 				void this.sendUpdate(notification);
+			}
+			if (event.type === "turn_end" || event.type === "compaction_end") {
+				this.sendUsage(managed);
+			}
+			if (event.type === "session_info_changed") {
+				this.sendTitle(managed, managed.session.sessionName);
 			}
 		});
 		this.sessionSubscriptions.set(sessionId, unsubscribe);
 	}
 
+	private sendUsage(managed: ManagedPiSession): void {
+		const update = usageUpdate(managed.session);
+		if (!update) return;
+		void this.sendUpdate({ sessionId: managed.acpSessionId, update });
+	}
+
+	private sendAvailableCommands(managed: ManagedPiSession): void {
+		if (!this.sessionSubscriptions.has(managed.acpSessionId)) return;
+		void this.sendUpdate({
+			sessionId: managed.acpSessionId,
+			update: {
+				sessionUpdate: "available_commands_update",
+				availableCommands: availableCommands(managed.session),
+			},
+		});
+	}
+
+	private sendFirstTitle(managed: ManagedPiSession, promptText: string): void {
+		if (this.titledSessions.has(managed.acpSessionId)) return;
+		this.sendTitle(managed, sessionTitle(managed.session, promptText));
+	}
+
+	private sendTitle(managed: ManagedPiSession, title: string | undefined): void {
+		const trimmed = title?.trim();
+		if (!trimmed) return;
+		this.titledSessions.add(managed.acpSessionId);
+		void this.sendUpdate({
+			sessionId: managed.acpSessionId,
+			update: {
+				sessionUpdate: "session_info_update",
+				title: trimmed,
+				updatedAt: new Date().toISOString(),
+			},
+		});
+	}
+
 	private unsubscribeSession(sessionId: string): void {
+		this.cancelledPrompts.add(sessionId);
+		this.clearPendingAbort(sessionId);
+		this.releaseHolds(sessionId);
+		this.subagentProgress.clear(sessionId);
+		this.subagentFiles.clear(sessionId);
+		this.titledSessions.delete(sessionId);
 		const unsubscribe = this.sessionSubscriptions.get(sessionId);
 		if (!unsubscribe) return;
 		unsubscribe();
@@ -587,6 +905,19 @@ function detectPlanRequest(text: string): {
 		};
 	}
 	return { isPlanRequest: false, text };
+}
+
+async function runPiTurn(
+	managed: ManagedPiSession,
+	text: string,
+	images: ReturnType<typeof acpPromptToPiPrompt>["images"],
+): Promise<void> {
+	await managed.session.prompt(text, {
+		images,
+		source: "rpc",
+		streamingBehavior: "steer",
+	});
+	await managed.session.waitForIdle();
 }
 
 function createPlanModePrompt(text: string): string {
@@ -799,9 +1130,9 @@ function formatExtensionNotice(
 	message: string,
 	type: "info" | "warning" | "error" | undefined,
 ): string {
-	if (type === "warning") return `Warning: ${message}`;
-	if (type === "error") return `Error: ${message}`;
-	return message;
+	if (type === "warning") return `\n\nWarning: ${message}`;
+	if (type === "error") return `\n\nError: ${message}`;
+	return `\n\n${message}`;
 }
 
 function formatVisiblePiError(
@@ -832,10 +1163,30 @@ function mapPiStopReason(
 	}
 }
 
+function waitForSubagentsToReport(): Promise<void> {
+	return sleep(SUBAGENT_REPORT_GRACE_MS);
+}
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => {
+		setTimeout(resolve, ms).unref();
+	});
+}
+
+function getPiStopReason(managed: ManagedPiSession): string | undefined {
+	const lastMessage = managed.session.state.messages.at(-1);
+	return lastMessage?.role === "assistant" ? lastMessage.stopReason : undefined;
+}
+
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
 function truncate(value: string, max: number): string {
 	return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
+function runOutcome(state: unknown): SubagentRunOutcome {
+	const status = toolStatusFor(typeof state === "string" ? state : "");
+	return status === "in_progress" ? "running" : status;
 }

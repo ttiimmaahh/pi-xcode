@@ -53,6 +53,14 @@ function parseCliArgs(argv: string[]): PiXcodeOptions {
 			options.excludeXcodeMcpTools = parseList(
 				readValue(argv, ++index, flag, inlineValue),
 			);
+		} else if (flag === "--no-subagent-hold") {
+			if (inlineValue !== undefined)
+				throw new Error("--no-subagent-hold does not accept a value");
+			options.noSubagentHold = true;
+		} else if (flag === "--xcode-file-writes") {
+			if (inlineValue !== undefined)
+				throw new Error("--xcode-file-writes does not accept a value");
+			options.xcodeFileWrites = true;
 		} else if (flag === "--version" || flag === "-v") {
 			printVersionAndExit();
 		} else if (flag === "--help" || flag === "-h") {
@@ -145,7 +153,7 @@ function parseThinking(value: string): ThinkingLevel {
 
 function printHelpAndExit(): never {
 	process.stderr.write(
-		`pi-xcode\n\nACP adapter for using Pi as an Xcode Intelligence agent.\n\nOptions:\n  --debug                         Enable debug logging\n  --debug-log <path>              Debug log path (default: ${defaultDebugLogPath()})\n  --provider <provider>           Optional Pi provider override\n  --model <model>                 Optional Pi model override\n  --thinking <level>              Optional thinking override: off|minimal|low|medium|high|xhigh|max\n  --tools <list>                  Optional comma-separated Pi tool allowlist\n  --exclude-tools <list>          Optional comma-separated Pi tool denylist\n  --no-xcode-mcp                  Do not connect Xcode-provided MCP servers\n  --xcode-mcp-tools <list>        Optional comma-separated Xcode MCP tool allowlist\n  --exclude-xcode-mcp-tools <list> Optional comma-separated Xcode MCP tool denylist\n  --version, -v                   Print pi-xcode version\n`,
+		`pi-xcode\n\nACP adapter for using Pi as an Xcode Intelligence agent.\n\nOptions:\n  --debug                         Enable debug logging\n  --debug-log <path>              Debug log path (default: ${defaultDebugLogPath()})\n  --provider <provider>           Optional Pi provider override\n  --model <model>                 Optional Pi model override\n  --thinking <level>              Optional thinking override: off|minimal|low|medium|high|xhigh|max\n  --tools <list>                  Optional comma-separated Pi tool allowlist\n  --exclude-tools <list>          Optional comma-separated Pi tool denylist\n  --no-xcode-mcp                  Do not connect Xcode-provided MCP servers\n  --xcode-mcp-tools <list>        Optional comma-separated Xcode MCP tool allowlist\n  --exclude-xcode-mcp-tools <list> Optional comma-separated Xcode MCP tool denylist\n  --no-subagent-hold              End the Xcode turn without waiting for background subagents\n  --xcode-file-writes             Send edit/write file changes through Xcode (experimental)\n  --version, -v                   Print pi-xcode version\n`,
 	);
 	process.exit(0);
 }

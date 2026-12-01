@@ -1,4 +1,7 @@
 import * as acp from "@agentclientprotocol/sdk";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AcpClient } from "../src/acp/client.js";
 import { createAskUserQuestionTool } from "../src/acp/ask-user-question-tool.js";
@@ -17,7 +20,10 @@ import {
 } from "../src/acp/ask-user-question.js";
 import { toolDiffContent } from "../src/acp/diff-artifacts.js";
 import { describeResourceLink } from "../src/acp/inline-context.js";
-import { planEntriesFromToolInput } from "../src/acp/plan-progress.js";
+import {
+	planEntriesFromToolInput,
+	todoItemsFromToolResult,
+} from "../src/acp/plan-progress.js";
 import { piEventToAcpUpdates } from "../src/translators/pi-to-acp.js";
 
 describe("AskUserQuestion ACP elicitation bridge", () => {
@@ -152,7 +158,11 @@ describe("AskUserQuestion ACP elicitation bridge", () => {
 			message: "Which implementation should we use?",
 		});
 		if (request.mode !== "form") throw new Error("Expected form elicitation");
-		expect(request.requestedSchema.properties?.question_0).toMatchObject({
+		const schema = request.requestedSchema as {
+			properties?: Record<string, unknown>;
+		};
+		expect(Object.keys(schema.properties ?? {})).toEqual(["question_0"]);
+		expect(schema.properties?.question_0).toMatchObject({
 			type: "string",
 			title: "Approach",
 			oneOf: [
@@ -172,6 +182,102 @@ describe("AskUserQuestion ACP elicitation bridge", () => {
 		expect(formatAskUserQuestionAnswers(result.answers)).toContain(
 			"Answer: Advanced",
 		);
+	});
+
+	it("uses typed text when a single select answer matches no option", () => {
+		const questions = extractAskUserQuestions({
+			questions: [
+				{
+					question: "Which rollout plan?",
+					options: [{ label: "Flag" }, { label: "Direct" }],
+				},
+			],
+		});
+
+		const result = applyAskUserQuestionResponse(
+			{
+				action: "accept",
+				content: { question_0: "  Ship behind a flag tonight  " },
+			},
+			questions,
+		);
+		expect(result).toEqual({
+			cancelled: false,
+			answers: { "Which rollout plan?": "Ship behind a flag tonight" },
+		});
+	});
+
+	it("keeps typed values when a multi select answer mixes options and text", () => {
+		const questions = extractAskUserQuestions({
+			questions: [
+				{
+					question: "What should the change include?",
+					multiSelect: true,
+					options: [{ label: "Tests" }, { label: "Docs" }],
+				},
+				{
+					question: "Which reviewer?",
+					multiSelect: true,
+					options: [{ label: "Alice" }, { label: "Bob" }],
+				},
+			],
+		});
+
+		const result = applyAskUserQuestionResponse(
+			{
+				action: "accept",
+				content: {
+					question_0: ["Tests", "  manual smoke in Xcode  ", ""],
+					question_1: ["   "],
+				},
+			},
+			questions,
+		);
+		expect(result).toEqual({
+			cancelled: false,
+			answers: {
+				"What should the change include?": "Tests, manual smoke in Xcode",
+			},
+		});
+	});
+
+	it("keeps numeric and boolean answers from the elicitation client", () => {
+		const questions = extractAskUserQuestions({
+			questions: [
+				{
+					question: "How many retries?",
+					options: [{ label: "One" }, { label: "Three" }],
+				},
+				{
+					question: "Ship behind a flag?",
+					options: [{ label: "Yes" }, { label: "No" }],
+				},
+				{
+					question: "Which reviewer?",
+					options: [{ label: "Alice" }, { label: "Bob" }],
+				},
+				{
+					question: "Ignored when unanswered?",
+					options: [{ label: "Right" }],
+				},
+			],
+		});
+
+		const result = applyAskUserQuestionResponse(
+			{
+				action: "accept",
+				content: { question_0: 3, question_1: true, question_3: null },
+			},
+			questions,
+		);
+		expect(result).toEqual({
+			cancelled: false,
+			answers: {
+				"How many retries?": "3",
+				"Ship behind a flag?": "true",
+			},
+		});
+		expect(formatAskUserQuestionAnswers(result.answers)).toContain("Answer: 3");
 	});
 });
 
@@ -248,7 +354,6 @@ describe("diff artifacts", () => {
 		const content = toolDiffContent(
 			"edit",
 			{ path: "src/App.swift", edits: [{ oldText: "old", newText: "new" }] },
-			{},
 			"/work/project",
 		);
 		expect(content).toEqual([
@@ -344,6 +449,165 @@ describe("plan progress", () => {
 		]);
 	});
 
+	it("sends the edit diff on tool start and keeps it on completion", () => {
+		const args = {
+			path: "src/App.swift",
+			edits: [{ oldText: "old", newText: "new" }],
+		};
+		const [start] = piEventToAcpUpdates(
+			"session-1",
+			{
+				type: "tool_execution_start",
+				toolCallId: "tool-1",
+				toolName: "edit",
+				args,
+			} as never,
+			"/work/project",
+		);
+		expect(start?.update).toMatchObject({
+			sessionUpdate: "tool_call",
+			kind: "edit",
+			content: [
+				{
+					type: "diff",
+					path: "/work/project/src/App.swift",
+					oldText: "old",
+					newText: "new",
+				},
+			],
+		});
+		const [end] = piEventToAcpUpdates(
+			"session-1",
+			{
+				type: "tool_execution_end",
+				toolCallId: "tool-1",
+				toolName: "edit",
+				result: { content: [{ type: "text", text: "Replaced 1 block" }] },
+				isError: false,
+			} as never,
+			"/work/project",
+		);
+		expect(end?.update).toMatchObject({ status: "completed" });
+		expect(end?.update).not.toHaveProperty("content", expect.anything());
+	});
+
+	it("reads the current file for write diffs", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-xcode-"));
+		writeFileSync(join(dir, "A.swift"), "before");
+		const [start] = piEventToAcpUpdates(
+			"session-1",
+			{
+				type: "tool_execution_start",
+				toolCallId: "tool-1",
+				toolName: "write",
+				args: { path: "A.swift", content: "after" },
+			} as never,
+			dir,
+		);
+		expect(start?.update).toMatchObject({
+			content: [{ type: "diff", oldText: "before", newText: "after" }],
+		});
+	});
+
+	it("skips the write diff when the existing file cannot be read", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-xcode-"));
+		writeFileSync(join(dir, "blob.bin"), "a\u0000b");
+		for (const path of ["blob.bin", "."]) {
+			const [start] = piEventToAcpUpdates(
+				"session-1",
+				{
+					type: "tool_execution_start",
+					toolCallId: "tool-1",
+					toolName: "write",
+					args: { path, content: "after" },
+				} as never,
+				dir,
+			);
+			expect(start?.update).toHaveProperty("content", undefined);
+		}
+	});
+
+	it("marks a write to a missing file as new", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-xcode-"));
+		const [start] = piEventToAcpUpdates(
+			"session-1",
+			{
+				type: "tool_execution_start",
+				toolCallId: "tool-1",
+				toolName: "write",
+				args: { path: "New.swift", content: "after" },
+			} as never,
+			dir,
+		);
+		expect(start?.update).toMatchObject({
+			content: [{ type: "diff", oldText: null, newText: "after" }],
+		});
+	});
+
+	it("titles Xcode MCP tool calls with their canonical name", () => {
+		const namer = (name: string) =>
+			name === "BuildProject" ? `mcp__xcode-tools__${name}` : undefined;
+		const [start] = piEventToAcpUpdates(
+			"session-1",
+			{
+				type: "tool_execution_start",
+				toolCallId: "tool-1",
+				toolName: "BuildProject",
+				args: { tabIdentifier: "windowtab1" },
+			} as never,
+			"/work/project",
+			namer,
+		);
+		expect(start?.update).toMatchObject({
+			title: "mcp__xcode-tools__BuildProject",
+			rawInput: { tabIdentifier: "windowtab1" },
+		});
+		const [end] = piEventToAcpUpdates(
+			"session-1",
+			{
+				type: "tool_execution_end",
+				toolCallId: "tool-1",
+				toolName: "BuildProject",
+				result: {
+					content: [{ type: "text", text: "{}" }],
+					details: { structuredContent: { buildResult: "failed" } },
+				},
+				isError: false,
+			} as never,
+			"/work/project",
+			namer,
+		);
+		expect(end?.update).toMatchObject({
+			rawOutput: { buildResult: "failed" },
+		});
+	});
+
+	it("forwards thinking deltas as ACP thought chunks", () => {
+		const notifications = piEventToAcpUpdates(
+			"session-1",
+			{
+				type: "message_update",
+				assistantMessageEvent: {
+					type: "thinking_delta",
+					contentIndex: 0,
+					delta: "Checking the crossover",
+					partial: { timestamp: 42 },
+				},
+			} as never,
+			"/work/project",
+		);
+		expect(notifications).toEqual([
+			{
+				sessionId: "session-1",
+				update: {
+					sessionUpdate: "agent_thought_chunk",
+					messageId: "assistant-42-thought",
+					content: { type: "text", text: "Checking the crossover" },
+				},
+			},
+		]);
+	});
+
 	it("emits ACP plan updates instead of generic tool calls for todo tools", () => {
 		const notifications = piEventToAcpUpdates(
 			"session-1",
@@ -366,6 +630,167 @@ describe("plan progress", () => {
 				},
 			},
 		]);
+	});
+
+	it("ignores the todo tool on the input path so results own the plan", () => {
+		expect(
+			planEntriesFromToolInput("todo", {
+				tasks: [{ subject: "Step 1", status: "pending" }],
+			}),
+		).toBeUndefined();
+		const notifications = piEventToAcpUpdates(
+			"session-1",
+			{
+				type: "tool_execution_start",
+				toolCallId: "tool-1",
+				toolName: "todo",
+				args: { action: "list" },
+			} as never,
+			"/work/project",
+		);
+		expect(notifications).toEqual([]);
+	});
+});
+
+describe("todo tool bridge", () => {
+	const todoResult = {
+		content: [{ type: "text", text: "Updated 3 tasks" }],
+		details: {
+			action: "update",
+			tasks: [
+				{
+					id: "1",
+					subject: "Read the failing tests",
+					status: "completed",
+					activeForm: "Reading the failing tests",
+				},
+				{ id: "2", subject: "Fix the flaky assertion", status: "in_progress" },
+				{ id: "3", subject: "Drop the parser rewrite", status: "deleted" },
+				{
+					id: "4",
+					description: "Run npm run check",
+					status: "blocked",
+					activeForm: "   ",
+				},
+				{ id: "5", activeForm: "Nothing to show", status: "pending" },
+			],
+			nextId: 6,
+		},
+	};
+	const items = [
+		{
+			content: "Read the failing tests",
+			status: "completed",
+			activeForm: "Reading the failing tests",
+		},
+		{
+			content: "Fix the flaky assertion",
+			status: "in_progress",
+			activeForm: "Fix the flaky assertion",
+		},
+		{
+			content: "Run npm run check",
+			status: "pending",
+			activeForm: "Run npm run check",
+		},
+	];
+
+	function todoEnd(result: unknown, isError = false) {
+		return piEventToAcpUpdates(
+			"session-1",
+			{
+				type: "tool_execution_end",
+				toolCallId: "tool-9",
+				toolName: "todo",
+				isError,
+				result,
+			} as never,
+			"/work/project",
+		);
+	}
+
+	it("maps todo results to TodoWrite items", () => {
+		expect(todoItemsFromToolResult(todoResult)).toEqual(items);
+	});
+
+	it("returns no items for results without a usable task list", () => {
+		expect(todoItemsFromToolResult(undefined)).toBeUndefined();
+		expect(todoItemsFromToolResult({ details: {} })).toBeUndefined();
+		expect(
+			todoItemsFromToolResult({ details: { tasks: "nope" } }),
+		).toBeUndefined();
+		expect(
+			todoItemsFromToolResult({
+				details: { error: "unknown action", tasks: [] },
+			}),
+		).toBeUndefined();
+	});
+
+	it("returns an empty list when every task is deleted", () => {
+		expect(
+			todoItemsFromToolResult({
+				details: { tasks: [{ id: "1", subject: "Gone", status: "deleted" }] },
+			}),
+		).toEqual([]);
+	});
+
+	it("sends one TodoWrite card and a plan when a todo call ends", () => {
+		expect(todoEnd(todoResult)).toEqual([
+			{
+				sessionId: "session-1",
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "tool-9",
+					title: "TodoWrite",
+					kind: "think",
+					status: "completed",
+					rawInput: { todos: items },
+				},
+			},
+			{
+				sessionId: "session-1",
+				update: {
+					sessionUpdate: "plan",
+					entries: items.map((item) => ({
+						content: item.content,
+						priority: "medium",
+						status: item.status,
+					})),
+				},
+			},
+		]);
+	});
+
+	it("clears the plan when every task is deleted", () => {
+		const notifications = todoEnd({
+			details: { tasks: [{ id: "1", subject: "Gone", status: "deleted" }] },
+		});
+		expect(notifications[1]?.update).toEqual({
+			sessionUpdate: "plan",
+			entries: [],
+		});
+	});
+
+	it("sends a single failed card when a todo call fails", () => {
+		const notifications = todoEnd(todoResult, true);
+		expect(notifications).toHaveLength(1);
+		expect(notifications[0]?.update).toMatchObject({
+			sessionUpdate: "tool_call",
+			toolCallId: "tool-9",
+			status: "failed",
+		});
+	});
+
+	it("skips start and progress events for the todo tool", () => {
+		for (const type of ["tool_execution_start", "tool_execution_update"]) {
+			expect(
+				piEventToAcpUpdates(
+					"session-1",
+					{ type, toolCallId: "tool-9", toolName: "todo", args: {} } as never,
+					"/work/project",
+				),
+			).toEqual([]);
+		}
 	});
 });
 

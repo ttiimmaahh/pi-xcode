@@ -1,23 +1,84 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { toolDiffContent } from "../acp/diff-artifacts.js";
-import { planEntriesFromToolInput } from "../acp/plan-progress.js";
+import { isDiffTool, toolDiffContent } from "../acp/diff-artifacts.js";
+import {
+	isTodoResultToolName,
+	planEntriesFromTodoItems,
+	planEntriesFromToolInput,
+	todoItemsFromToolResult,
+	type TodoWriteItem,
+} from "../acp/plan-progress.js";
 import { ensureAbsolutePath } from "../util/paths.js";
 
 type SessionUpdate = acp.SessionNotification["update"];
+
+export type McpToolNamer = (toolName: string) => string | undefined;
 
 export function piEventToAcpUpdates(
 	sessionId: string,
 	event: AgentSessionEvent,
 	cwd: string,
+	mcpToolName?: McpToolNamer,
 ): acp.SessionNotification[] {
-	const update = piEventToAcpUpdate(event, cwd);
-	return update ? [{ sessionId, update }] : [];
+	const updates = isTodoToolEvent(event)
+		? todoToolUpdates(event)
+		: [piEventToAcpUpdate(event, cwd, mcpToolName)];
+	return updates
+		.filter((update): update is SessionUpdate => update !== undefined)
+		.map((update) => ({ sessionId, update }));
+}
+
+function isTodoToolEvent(event: AgentSessionEvent): boolean {
+	if (
+		event.type !== "tool_execution_start" &&
+		event.type !== "tool_execution_update" &&
+		event.type !== "tool_execution_end"
+	) {
+		return false;
+	}
+	return isTodoResultToolName(event.toolName);
+}
+
+function todoToolUpdates(event: AgentSessionEvent): SessionUpdate[] {
+	if (event.type !== "tool_execution_end") return [];
+	const items = event.isError ? undefined : todoItemsFromToolResult(event.result);
+	if (!items) {
+		return [
+			{
+				sessionUpdate: "tool_call",
+				toolCallId: event.toolCallId,
+				title: "Todo",
+				kind: "think",
+				status: event.isError ? "failed" : "completed",
+				content: toolResultContent(event.result),
+				rawOutput: event.result,
+			},
+		];
+	}
+	return [
+		todoWriteToolCall(event.toolCallId, items),
+		{ sessionUpdate: "plan", entries: planEntriesFromTodoItems(items) },
+	];
+}
+
+function todoWriteToolCall(
+	toolCallId: string,
+	items: TodoWriteItem[],
+): SessionUpdate {
+	return {
+		sessionUpdate: "tool_call",
+		toolCallId,
+		title: "TodoWrite",
+		kind: "think",
+		status: "completed",
+		rawInput: { todos: items },
+	};
 }
 
 function piEventToAcpUpdate(
 	event: AgentSessionEvent,
 	cwd: string,
+	mcpToolName?: McpToolNamer,
 ): SessionUpdate | undefined {
 	switch (event.type) {
 		case "message_update":
@@ -28,17 +89,20 @@ function piEventToAcpUpdate(
 			return {
 				sessionUpdate: "tool_call",
 				toolCallId: event.toolCallId,
-				title: toolTitle(event.toolName, event.args),
+				title:
+					mcpToolName?.(event.toolName) ??
+					toolTitle(event.toolName, event.args),
 				kind: toolKind(event.toolName),
 				status: "pending",
+				content: toolDiffContent(event.toolName, event.args, cwd),
 				locations: extractLocations(event.toolName, event.args, cwd),
 				rawInput: event.args,
 			};
 		}
 		case "tool_execution_update": {
-			const content =
-				toolDiffContent(event.toolName, event.args, event.partialResult, cwd) ??
-				toolResultContent(event.partialResult);
+			const content = isDiffTool(event.toolName)
+				? undefined
+				: toolResultContent(event.partialResult);
 			return {
 				sessionUpdate: "tool_call_update",
 				toolCallId: event.toolCallId,
@@ -46,7 +110,9 @@ function piEventToAcpUpdate(
 				content,
 				locations: extractLocations(event.toolName, event.args, cwd),
 				rawInput: event.args,
-				rawOutput: event.partialResult,
+				rawOutput: mcpToolName?.(event.toolName)
+					? mcpRawOutput(event.partialResult)
+					: event.partialResult,
 			};
 		}
 		case "tool_execution_end":
@@ -54,8 +120,13 @@ function piEventToAcpUpdate(
 				sessionUpdate: "tool_call_update",
 				toolCallId: event.toolCallId,
 				status: event.isError ? "failed" : "completed",
-				content: toolResultContent(event.result),
-				rawOutput: event.result,
+				content:
+					isDiffTool(event.toolName) && !event.isError
+						? undefined
+						: toolResultContent(event.result),
+				rawOutput: mcpToolName?.(event.toolName)
+					? mcpRawOutput(event.result)
+					: event.result,
 			};
 		default:
 			return undefined;
@@ -74,6 +145,14 @@ function messageUpdateToAcp(
 		};
 	}
 
+	if (messageEvent.type === "thinking_delta") {
+		return {
+			sessionUpdate: "agent_thought_chunk",
+			messageId: thoughtMessageId(messageEvent.partial),
+			content: { type: "text", text: messageEvent.delta },
+		};
+	}
+
 	if (messageEvent.type === "error") {
 		const error = messageEvent.error as { errorMessage?: string };
 		return {
@@ -87,6 +166,11 @@ function messageUpdateToAcp(
 	}
 
 	return undefined;
+}
+
+function thoughtMessageId(partial: unknown): string | undefined {
+	const id = messageIdFromPartial(partial);
+	return id ? `${id}-thought` : undefined;
 }
 
 function messageIdFromPartial(partial: unknown): string | undefined {
@@ -186,6 +270,11 @@ function toolResultContent(result: unknown): acp.ToolCallContent[] | undefined {
 	});
 
 	return mapped.length > 0 ? mapped : undefined;
+}
+
+function mcpRawOutput(result: unknown): unknown {
+	const details = asRecord(asRecord(result).details);
+	return details.structuredContent ?? details.rawResult ?? result;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

@@ -2,6 +2,7 @@ import type { AcpClient } from "./acp/client.js";
 import {
 	createAgentSessionFromServices,
 	createAgentSessionServices,
+	initTheme,
 	resolveCliModel,
 	SessionManager,
 	SettingsManager,
@@ -13,7 +14,10 @@ import type {
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type * as acp from "@agentclientprotocol/sdk";
-import { XcodeMcpManager } from "./mcp/xcode-mcp-manager.js";
+import {
+	XcodeMcpManager,
+	withPiMcpXcodeExcluded,
+} from "./mcp/xcode-mcp-manager.js";
 import type { PiXcodeOptions, ThinkingLevel } from "./types.js";
 import type { DebugLogger } from "./types.js";
 import { createAskUserQuestionTool } from "./acp/ask-user-question-tool.js";
@@ -21,6 +25,7 @@ import { createEnterPlanModeTool } from "./acp/enter-plan-mode-tool.js";
 import { createExitPlanModeTool } from "./acp/exit-plan-mode-tool.js";
 import { createTodoWriteTool } from "./acp/todo-write-tool.js";
 import { createWebSearchTool } from "./acp/web-search-tool.js";
+import { createXcodeFileTools } from "./acp/xcode-file-tools.js";
 import { ensureAbsolutePath } from "./util/paths.js";
 import { formatModelNotFound } from "./model-selection.js";
 
@@ -35,7 +40,6 @@ export interface ManagedPiSession {
 }
 
 export interface PiSessionManagerHooks {
-	getActiveAcpSessionId(): string | undefined;
 	getConnection(): AcpClient | undefined;
 	onEnterPlanMode(sessionId: string): Promise<void> | void;
 	onExitPlanApproved(sessionId: string): Promise<void> | void;
@@ -45,6 +49,8 @@ export interface PiSessionManagerHooks {
 		message: string,
 		type?: "info" | "warning" | "error",
 	): void;
+	onWidget?(sessionId: string, key: string, content: unknown): void;
+	clientCanEditFiles?(): boolean;
 }
 
 export class PiSessionManager {
@@ -106,60 +112,76 @@ export class PiSessionManager {
 		}
 
 		if (this.options.tools) createOptions.tools = this.options.tools;
-		if (this.options.excludeTools)
-			createOptions.excludeTools = this.options.excludeTools;
+		const excludeTools = withPiMcpXcodeExcluded(
+			this.options.excludeTools,
+			(mcpManager?.getCustomTools().length ?? 0) > 0,
+		);
+		if (excludeTools) createOptions.excludeTools = excludeTools;
 		if (this.options.thinking)
 			createOptions.thinkingLevel = this.options.thinking;
 		const customTools: Array<ToolDefinition<any, any, any>> = [];
+		let acpSessionId: string | undefined;
+		const getSessionId = () => acpSessionId;
 		if (this.hooks) {
 			customTools.push(
 				createAskUserQuestionTool({
 					name: "ask_user_question",
-					getSessionId: this.hooks.getActiveAcpSessionId,
+					getSessionId,
 					getConnection: this.hooks.getConnection,
 				}),
 				createAskUserQuestionTool({
 					name: "AskUserQuestion",
-					getSessionId: this.hooks.getActiveAcpSessionId,
+					getSessionId,
 					getConnection: this.hooks.getConnection,
 				}),
 				createEnterPlanModeTool({
 					name: "EnterPlanMode",
-					getSessionId: this.hooks.getActiveAcpSessionId,
+					getSessionId,
 					onEnterPlanMode: this.hooks.onEnterPlanMode,
 				}),
 				createEnterPlanModeTool({
 					name: "enter_plan_mode",
-					getSessionId: this.hooks.getActiveAcpSessionId,
+					getSessionId,
 					onEnterPlanMode: this.hooks.onEnterPlanMode,
 				}),
 				createExitPlanModeTool({
 					name: "ExitPlanMode",
-					getSessionId: this.hooks.getActiveAcpSessionId,
+					getSessionId,
 					getConnection: this.hooks.getConnection,
 					onApproved: this.hooks.onExitPlanApproved,
 					onRejected: this.hooks.onExitPlanRejected,
 				}),
 				createExitPlanModeTool({
 					name: "exit_plan_mode",
-					getSessionId: this.hooks.getActiveAcpSessionId,
+					getSessionId,
 					getConnection: this.hooks.getConnection,
 					onApproved: this.hooks.onExitPlanApproved,
 					onRejected: this.hooks.onExitPlanRejected,
 				}),
 				createTodoWriteTool({
 					name: "TodoWrite",
-					getSessionId: this.hooks.getActiveAcpSessionId,
+					getSessionId,
 					getConnection: this.hooks.getConnection,
 				}),
 				createTodoWriteTool({
 					name: "todo_write",
-					getSessionId: this.hooks.getActiveAcpSessionId,
+					getSessionId,
 					getConnection: this.hooks.getConnection,
 				}),
 				createWebSearchTool({ name: "WebSearch" }),
 				createWebSearchTool({ name: "web_search_alias" }),
 			);
+		}
+		if (this.options.xcodeFileWrites && this.hooks?.clientCanEditFiles?.()) {
+			customTools.push(
+				...createXcodeFileTools({
+					cwd,
+					getSessionId,
+					getConnection: this.hooks.getConnection,
+					logger: this.logger,
+				}),
+			);
+			this.logger.log("Routing edit/write through Xcode fs methods");
 		}
 		const mcpCustomTools = mcpManager?.getCustomTools();
 		if (mcpCustomTools && mcpCustomTools.length > 0) {
@@ -176,6 +198,7 @@ export class PiSessionManager {
 		if (modelFallbackMessage)
 			this.logger.log("Pi model fallback", { message: modelFallbackMessage });
 
+		initTheme(settingsManager.getTheme(), false);
 		const baseUi = session.extensionRunner.getUIContext();
 		await session.bindExtensions({
 			mode: "rpc",
@@ -183,6 +206,8 @@ export class PiSessionManager {
 				...baseUi,
 				notify: (message, type) =>
 					this.hooks?.onNotify?.(session.sessionId, message, type),
+				setWidget: (key: string, content: unknown) =>
+					this.hooks?.onWidget?.(session.sessionId, key, content),
 			},
 		});
 		this.logger.log("Bound Pi extensions", {
@@ -190,8 +215,9 @@ export class PiSessionManager {
 			mode: "rpc",
 		});
 
+		acpSessionId = session.sessionId;
 		const managed: ManagedPiSession = {
-			acpSessionId: session.sessionId,
+			acpSessionId,
 			cwd,
 			session,
 			listAvailableModels: () => services.modelRuntime.getAvailableSnapshot(),
@@ -261,6 +287,10 @@ export class PiSessionManager {
 		const managed = this.sessions.get(acpSessionId);
 		if (!managed) throw new Error(`Unknown session: ${acpSessionId}`);
 		return managed;
+	}
+
+	findSession(acpSessionId: string): ManagedPiSession | undefined {
+		return this.sessions.get(acpSessionId);
 	}
 
 	async abortSession(acpSessionId: string): Promise<void> {

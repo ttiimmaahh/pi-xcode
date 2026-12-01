@@ -8,6 +8,7 @@ import type { DebugLogger, PiXcodeOptions } from "../types.js";
 export class XcodeMcpManager {
 	private readonly connectedServers: ConnectedXcodeMcpServer[] = [];
 	private readonly customTools: Array<ToolDefinition<any, any, any>> = [];
+	private readonly toolServers = new Map<string, string>();
 
 	private constructor(private readonly logger: DebugLogger) {}
 
@@ -32,10 +33,13 @@ export class XcodeMcpManager {
 				const connected = await connectXcodeMcpServer(server, cwd, logger);
 				if (!connected) continue;
 				manager.connectedServers.push(connected);
-				const selectedTools = filterMcpTools(
-					connected.tools,
-					options.xcodeMcpTools,
-					options.excludeXcodeMcpTools,
+				const selectedTools = manager.claimToolNames(
+					connected.name,
+					filterMcpTools(
+						connected.tools,
+						options.xcodeMcpTools,
+						options.excludeXcodeMcpTools,
+					),
 				);
 				logger.log("Selected Xcode MCP tools", {
 					server: connected.name,
@@ -74,6 +78,11 @@ export class XcodeMcpManager {
 		return this.customTools;
 	}
 
+	canonicalToolName(toolName: string): string | undefined {
+		const server = this.toolServers.get(toolName);
+		return server ? `mcp__${server}__${toolName}` : undefined;
+	}
+
 	async dispose(): Promise<void> {
 		const closePromises: Array<Promise<void>> = [];
 		for (const server of this.connectedServers) {
@@ -82,6 +91,26 @@ export class XcodeMcpManager {
 		await Promise.allSettled(closePromises);
 		this.connectedServers.length = 0;
 		this.customTools.length = 0;
+		this.toolServers.clear();
+	}
+
+	private claimToolNames<TTool extends { name: string }>(
+		server: string,
+		tools: TTool[],
+	): TTool[] {
+		return tools.filter((tool) => {
+			const owner = this.toolServers.get(tool.name);
+			if (owner) {
+				this.logger.log("Skipping duplicate MCP tool name", {
+					tool: tool.name,
+					server,
+					keptServer: owner,
+				});
+				return false;
+			}
+			this.toolServers.set(tool.name, server);
+			return true;
+		});
 	}
 
 	private async closeServer(server: ConnectedXcodeMcpServer): Promise<void> {
@@ -91,6 +120,16 @@ export class XcodeMcpManager {
 			this.logger.error("Failed to close MCP server", error);
 		}
 	}
+}
+
+export const PI_MCP_XCODE_TOOL_PATTERNS = ["mcp__xcode", "mcp__xcode__*"];
+
+export function withPiMcpXcodeExcluded(
+	excludeTools: string[] | undefined,
+	hasNativeXcodeTools: boolean,
+): string[] | undefined {
+	if (!hasNativeXcodeTools) return excludeTools;
+	return [...(excludeTools ?? []), ...PI_MCP_XCODE_TOOL_PATTERNS];
 }
 
 function filterMcpTools<TTool extends { name: string }>(

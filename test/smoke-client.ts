@@ -21,6 +21,9 @@ async function main(): Promise<void> {
 			.client({ name: "pi-xcode-smoke" })
 			.onNotification(acp.CLIENT_METHODS.session_update, (ctx) => {
 				const update = ctx.params.update;
+				if (process.env.SMOKE_LOG_UPDATES) {
+					process.stderr.write(`[update] ${update.sessionUpdate}\n`);
+				}
 				if (
 					update.sessionUpdate === "agent_message_chunk" &&
 					update.content.type === "text"
