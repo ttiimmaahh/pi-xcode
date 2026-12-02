@@ -4,7 +4,8 @@ export type ThinkingLevel =
 	| "low"
 	| "medium"
 	| "high"
-	| "xhigh";
+	| "xhigh"
+	| "max";
 
 export interface PiXcodeOptions {
 	debug?: boolean;
@@ -17,6 +18,8 @@ export interface PiXcodeOptions {
 	noXcodeMcp?: boolean;
 	xcodeMcpTools?: string[];
 	excludeXcodeMcpTools?: string[];
+	noSubagentHold?: boolean;
+	xcodeFileWrites?: boolean;
 }
 
 export interface DebugLogger {

@@ -1,4 +1,5 @@
 import type * as acp from "@agentclientprotocol/sdk";
+import type { AcpClient } from "./client.js";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { planEntriesFromToolInput } from "./plan-progress.js";
@@ -20,7 +21,7 @@ export interface TodoWriteToolDetails {
 export interface TodoWriteToolOptions {
 	name?: string;
 	getSessionId(): string | undefined;
-	getConnection(): acp.AgentSideConnection | undefined;
+	getConnection(): AcpClient | undefined;
 }
 
 export function createTodoWriteTool(

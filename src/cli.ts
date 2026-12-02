@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import { createDebugLogger, defaultDebugLogPath } from "./util/debug.js";
 import { XcodeAgent } from "./xcode-agent.js";
+import { wrapAcpClient } from "./acp/client.js";
 import type { PiXcodeOptions, ThinkingLevel } from "./types.js";
 
 function parseCliArgs(argv: string[]): PiXcodeOptions {
@@ -52,6 +53,14 @@ function parseCliArgs(argv: string[]): PiXcodeOptions {
 			options.excludeXcodeMcpTools = parseList(
 				readValue(argv, ++index, flag, inlineValue),
 			);
+		} else if (flag === "--no-subagent-hold") {
+			if (inlineValue !== undefined)
+				throw new Error("--no-subagent-hold does not accept a value");
+			options.noSubagentHold = true;
+		} else if (flag === "--xcode-file-writes") {
+			if (inlineValue !== undefined)
+				throw new Error("--xcode-file-writes does not accept a value");
+			options.xcodeFileWrites = true;
 		} else if (flag === "--version" || flag === "-v") {
 			printVersionAndExit();
 		} else if (flag === "--help" || flag === "-h") {
@@ -101,6 +110,24 @@ function splitProviderModel(
 	};
 }
 
+function parseSetModelParams(params: unknown): {
+	sessionId: string;
+	modelId: string;
+} {
+	const request = params as { sessionId?: unknown; modelId?: unknown } | null;
+	if (
+		!request ||
+		typeof request.sessionId !== "string" ||
+		typeof request.modelId !== "string"
+	) {
+		throw acp.RequestError.invalidParams(
+			undefined,
+			"sessionId and modelId are required",
+		);
+	}
+	return { sessionId: request.sessionId, modelId: request.modelId };
+}
+
 function parseList(value: string): string[] {
 	return value
 		.split(",")
@@ -116,6 +143,7 @@ function parseThinking(value: string): ThinkingLevel {
 		"medium",
 		"high",
 		"xhigh",
+		"max",
 	];
 	if (!allowed.includes(value as ThinkingLevel)) {
 		throw new Error(`Invalid thinking level: ${value}`);
@@ -125,7 +153,7 @@ function parseThinking(value: string): ThinkingLevel {
 
 function printHelpAndExit(): never {
 	process.stderr.write(
-		`pi-xcode\n\nACP adapter for using Pi as an Xcode Intelligence agent.\n\nOptions:\n  --debug                         Enable debug logging\n  --debug-log <path>              Debug log path (default: ${defaultDebugLogPath()})\n  --provider <provider>           Optional Pi provider override\n  --model <model>                 Optional Pi model override\n  --thinking <level>              Optional thinking override: off|minimal|low|medium|high|xhigh\n  --tools <list>                  Optional comma-separated Pi tool allowlist\n  --exclude-tools <list>          Optional comma-separated Pi tool denylist\n  --no-xcode-mcp                  Do not connect Xcode-provided MCP servers\n  --xcode-mcp-tools <list>        Optional comma-separated Xcode MCP tool allowlist\n  --exclude-xcode-mcp-tools <list> Optional comma-separated Xcode MCP tool denylist\n  --version, -v                   Print pi-xcode version\n`,
+		`pi-xcode\n\nACP adapter for using Pi as an Xcode Intelligence agent.\n\nOptions:\n  --debug                         Enable debug logging\n  --debug-log <path>              Debug log path (default: ${defaultDebugLogPath()})\n  --provider <provider>           Optional Pi provider override\n  --model <model>                 Optional Pi model override\n  --thinking <level>              Optional thinking override: off|minimal|low|medium|high|xhigh|max\n  --tools <list>                  Optional comma-separated Pi tool allowlist\n  --exclude-tools <list>          Optional comma-separated Pi tool denylist\n  --no-xcode-mcp                  Do not connect Xcode-provided MCP servers\n  --xcode-mcp-tools <list>        Optional comma-separated Xcode MCP tool allowlist\n  --exclude-xcode-mcp-tools <list> Optional comma-separated Xcode MCP tool denylist\n  --no-subagent-hold              End the Xcode turn without waiting for background subagents\n  --xcode-file-writes             Send edit/write file changes through Xcode (experimental)\n  --version, -v                   Print pi-xcode version\n`,
 	);
 	process.exit(0);
 }
@@ -168,20 +196,43 @@ async function main(): Promise<void> {
 		cwd: process.cwd(),
 	});
 
-	let xcodeAgent: XcodeAgent | undefined;
 	const input = Writable.toWeb(process.stdout);
 	const output = Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>;
 	const stream = acp.ndJsonStream(input, output);
 
-	new acp.AgentSideConnection((connection) => {
-		xcodeAgent = new XcodeAgent(options, logger);
-		xcodeAgent.attachConnection(connection);
-		return xcodeAgent;
-	}, stream);
+	const xcodeAgent = new XcodeAgent(options, logger);
+	const session = acp.methods.agent.session;
+	const connection = acp
+		.agent({ name: "pi-xcode" })
+		.onRequest(acp.methods.agent.initialize, ({ params }) =>
+			xcodeAgent.initialize(params),
+		)
+		.onRequest(acp.methods.agent.authenticate, ({ params }) =>
+			xcodeAgent.authenticate(params),
+		)
+		.onRequest(session.new, ({ params }) => xcodeAgent.newSession(params))
+		.onRequest(session.load, ({ params }) => xcodeAgent.loadSession(params))
+		.onRequest(session.resume, ({ params }) =>
+			xcodeAgent.resumeSession(params),
+		)
+		.onRequest(session.setMode, ({ params }) =>
+			xcodeAgent.setSessionMode(params),
+		)
+		.onRequest(session.setConfigOption, ({ params }) =>
+			xcodeAgent.setSessionConfigOption(params),
+		)
+		.onRequest("session/set_model", parseSetModelParams, ({ params }) =>
+			xcodeAgent.setSessionModelLegacy(params),
+		)
+		.onRequest(session.prompt, ({ params }) => xcodeAgent.prompt(params))
+		.onRequest(session.close, ({ params }) => xcodeAgent.closeSession(params))
+		.onNotification(session.cancel, ({ params }) => xcodeAgent.cancel(params))
+		.connect(stream);
+	xcodeAgent.attachConnection(wrapAcpClient(connection.client));
 
 	const shutdown = async () => {
 		logger.log("Shutting down pi-xcode");
-		await xcodeAgent?.dispose();
+		await xcodeAgent.dispose();
 	};
 
 	process.once("SIGINT", () => {

@@ -280,15 +280,36 @@ XcodeWrite,UpdateTargetBuildSetting,DeviceInteractionStartSession
 --debug-log <path>
 --provider <provider>
 --model <model-or-provider/model>
---thinking <off|minimal|low|medium|high|xhigh>
+--thinking <off|minimal|low|medium|high|xhigh|max>
 --tools <comma,separated,allowlist>
 --exclude-tools <comma,separated,denylist>
 --no-xcode-mcp
 --xcode-mcp-tools <comma,separated,allowlist>
 --exclude-xcode-mcp-tools <comma,separated,denylist>
+--no-subagent-hold
+--xcode-file-writes
 ```
 
 `--flag=value` is supported for value flags, but separate Xcode rows are easier to inspect and less error-prone.
+
+## Messages sent while Pi is working
+
+Xcode 27 does not pass mid-turn messages to custom ACP agents. It queues them and sends them when the turn ends. `pi-xcode` works around this in two ways:
+
+- If Xcode cancels a turn and sends a new message within 1.5 seconds, Pi keeps working and gets the new message as a steer. A plain Stop still aborts Pi after 1.5 seconds.
+- While background subagents run, the Xcode turn stays open so their results show up live. Xcode only shows agent updates during an open turn. To send a message during this wait, press Stop and then send. Pi is idle, so nothing is lost, and the subagents keep running.
+- The hold has no time limit while subagents make progress. It ends after 10 minutes with no new turns, tools or status changes from any subagent. Paused or detached runs do not hold the turn.
+- Subagent progress comes from the [pi-subagents](https://www.npmjs.com/package/pi-subagents) extension (its `subagent-async` widget). Without it, there is nothing to hold for.
+- Files that background subagents edit or write show up as diff cards, labeled with the subagent's name. Changes made while no turn is open appear at the start of your next turn. Subagent writes are diffed against the last git commit, so a card can include your own uncommitted edits to that file. A write to an untracked file shows as a new file.
+- Pass `--no-subagent-hold` to end the turn as soon as Pi's main agent is idle. Queued messages then go through right away, but subagent results stay hidden until your next message.
+
+## Editing through Xcode (experimental)
+
+Pass `--xcode-file-writes` to send Pi's `edit` and `write` changes through Xcode's ACP file methods (`fs/read_text_file`, `fs/write_text_file`) instead of writing to disk directly.
+
+- Edits start from the text Xcode has open, including unsaved changes.
+- If Xcode refuses a write, for example a path outside the workspace, Pi writes to disk instead and logs it.
+- Pi's `read` tool still reads from disk.
 
 ## Debug logs
 
@@ -342,9 +363,13 @@ Xcode launched the process but did not create a session. Re-open the Xcode Intel
 
 Pi session creation, extension loading, provider setup, or model selection failed. Inspect nearby `Pi service diagnostic`, `Pi model fallback`, or error entries in the debug log.
 
-### Model falls back to Cloudflare/default unexpectedly
+### Choosing a model inside Xcode
 
-The requested provider/model settings were not applied or the provider was not registered/available. Confirm:
+`pi-xcode` advertises **Model** and **Thinking** session options. If Xcode shows them, you can switch models per conversation without editing Arguments. The list holds every Pi model that has auth set up. `--model` only sets the starting choice.
+
+### Requested model is rejected
+
+If `--model` or `--provider` names a model that Pi cannot find or has no auth for, `pi-xcode` refuses to start the session. It does not fall back to another model. The error lists the usable `provider/model` values. `--model provider/id:high` also sets the thinking level, unless `--thinking` is given. `--provider` alone picks that provider's first usable model. Confirm:
 
 - argument rows parse as expected in the `parsedOptions` log entry
 - extension-registered providers appear in the Pi provider summaries
@@ -384,12 +409,33 @@ Validated tools include:
 
 Xcode may also expose build, run, test, device/simulator, target setting, entitlement, localization, documentation, and diagnostics tools. These can affect your project or connected devices. Use `--xcode-mcp-tools`, `--exclude-xcode-mcp-tools`, or `--no-xcode-mcp` if you want a narrower tool surface.
 
+### Using Xcode tools from terminal Pi (pi-mcp-adapter)
+
+To reach the same Xcode tools from normal `pi` in a terminal, add Xcode's bridge to `pi-mcp-adapter` as a server named `xcode`:
+
+```json
+{
+  "mcpServers": {
+    "xcode": {
+      "command": "/Applications/Xcode.app/Contents/Developer/usr/bin/mcpbridge",
+      "args": [],
+      "lifecycle": "lazy-keep-alive",
+      "directTools": false
+    }
+  }
+}
+```
+
+- Use the full `mcpbridge` path. `xcrun mcpbridge` fails when `xcode-select` points at the Command Line Tools.
+- Xcode must be running with a project open.
+- Inside Xcode, `pi-xcode` already has these tools natively, so it hides the adapter's `mcp__xcode` tools to avoid a second bridge.
+
 ## Known limitations
 
 - Compatibility is targeted at Xcode first, not every ACP client.
 - MCP support currently targets stdio MCP servers, especially Xcode's `xcode-tools` server.
 - Session persistence uses normal Pi session storage for the Xcode project `cwd`.
-- `session/load` and `session/resume` are not advertised yet.
+- `session/load` and `session/resume` reopen a saved Pi session by id. Load replays the chat history to Xcode. Sessions that never got a reply are not saved, so they cannot be reopened.
 - Audio prompt blocks are currently omitted with a text note.
 - Tool-call translation is intentionally pragmatic and may be refined after observing Xcode UI behavior.
 

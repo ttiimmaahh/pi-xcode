@@ -74,12 +74,6 @@ export function askUserQuestionsToElicitationRequest(
 					items: { anyOf: options },
 				}
 			: { type: "string", title, description, oneOf: options };
-		properties[questionCustomFieldKey(index)] = {
-			type: "string",
-			title: "Other",
-			description:
-				"Type your own answer instead of choosing an option above (optional).",
-		};
 	}
 
 	return {
@@ -101,20 +95,14 @@ export function applyAskUserQuestionResponse(
 	questions: AskUserQuestion[],
 ): { cancelled: boolean; answers: Record<string, string> } {
 	if (response.action === "cancel") return { cancelled: true, answers: {} };
-	if (response.action === "decline") return { cancelled: false, answers: {} };
+	if (response.action !== "accept") return { cancelled: false, answers: {} };
 
-	const content = response.content ?? {};
+	const content = (response as acp.ElicitationAcceptAction).content ?? {};
 	const answers: Record<string, string> = {};
 	for (const [index, question] of questions.entries()) {
-		const custom = content[questionCustomFieldKey(index)];
-		if (typeof custom === "string" && custom.trim()) {
-			answers[question.question] = custom.trim();
-			continue;
-		}
-
 		const value = content[questionFieldKey(index)];
 		if (value === undefined || value === null) continue;
-		const answer = Array.isArray(value) ? value.join(", ") : String(value);
+		const answer = answerText(value);
 		if (answer) answers[question.question] = answer;
 	}
 	return { cancelled: false, answers };
@@ -150,8 +138,14 @@ function questionFieldKey(index: number): string {
 	return `question_${index}`;
 }
 
-function questionCustomFieldKey(index: number): string {
-	return `question_${index}_custom`;
+function answerText(value: unknown): string {
+	if (!Array.isArray(value)) return choiceText(value);
+	return value.map(choiceText).filter(Boolean).join(", ");
+}
+
+function choiceText(value: unknown): string {
+	if (typeof value === "string") return value.trim();
+	return value == null ? "" : String(value).trim();
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
