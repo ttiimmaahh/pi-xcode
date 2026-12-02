@@ -20,13 +20,12 @@ Completed and manually validated:
 
 - Xcode-first support; this is not intended to be a universal ACP adapter.
 - MCP support currently targets stdio servers, especially Xcode's `xcode-tools` server.
-- `session/load` and `session/resume` are not advertised yet.
+- `session/load` and `session/resume` are supported. Load replays history.
 - Audio prompt blocks are omitted with a text note.
 - Tool-call UI mapping is pragmatic and may be refined after broader Xcode testing.
 
 ## Future work
 
-- Add session load/resume support if Xcode UX benefits from it.
 - Add richer ACP tool-call update rendering for Xcode-native operations.
 - Add optional Xcode-specific Pi package resources, such as a skill or prompt guidance, if real usage shows the model needs it.
 - Add more automated tests around MCP tool filtering and adapter behavior.

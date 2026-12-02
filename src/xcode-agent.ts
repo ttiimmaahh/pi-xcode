@@ -4,6 +4,7 @@ import { PiSessionManager } from "./pi-session-manager.js";
 import type { ManagedPiSession } from "./pi-session-manager.js";
 import { acpPromptToPiPrompt } from "./translators/acp-to-pi.js";
 import { piEventToAcpUpdates } from "./translators/pi-to-acp.js";
+import { replayNotifications } from "./acp/session-replay.js";
 import {
 	parseSubagentSnapshot,
 	SUBAGENT_WIDGET_KEY,
@@ -50,6 +51,7 @@ export class XcodeAgent {
 	private clientSupportsSubagents = false;
 	private clientCanEditFiles = false;
 	private readonly titledSessions = new Set<string>();
+	private readonly reopening = new Map<string, Promise<ManagedPiSession>>();
 	private readonly subagentFiles = new SubagentFileChanges({
 		isLive: (sessionId) => this.livePrompts.has(sessionId),
 		useChildSessions: () => this.clientSupportsSubagents,
@@ -140,13 +142,14 @@ export class XcodeAgent {
 		const response: acp.InitializeResponse = {
 			protocolVersion: acp.PROTOCOL_VERSION,
 			agentCapabilities: {
-				loadSession: false,
+				loadSession: true,
 				promptCapabilities: {
 					image: true,
 					embeddedContext: true,
 				},
 				sessionCapabilities: {
 					close: {},
+					resume: {},
 				},
 			},
 			agentInfo: {
@@ -189,26 +192,106 @@ export class XcodeAgent {
 			});
 		}
 
+		const managed = await this.openSession(params.cwd, params.mcpServers);
+		return { sessionId: managed.acpSessionId, ...this.sessionState(managed) };
+	}
+
+	async loadSession(
+		params: acp.LoadSessionRequest,
+	): Promise<acp.LoadSessionResponse & { models?: LegacyModelState }> {
+		this.logger.log("session/load", {
+			sessionId: params.sessionId,
+			cwd: params.cwd,
+			mcpServerCount: params.mcpServers?.length ?? 0,
+		});
+		const managed = await this.reopenSession(params);
+		await this.replayHistory(managed);
+		return this.sessionState(managed);
+	}
+
+	async resumeSession(
+		params: acp.ResumeSessionRequest,
+	): Promise<acp.ResumeSessionResponse & { models?: LegacyModelState }> {
+		this.logger.log("session/resume", {
+			sessionId: params.sessionId,
+			cwd: params.cwd,
+			mcpServerCount: params.mcpServers?.length ?? 0,
+		});
+		const managed = await this.reopenSession(params);
+		return this.sessionState(managed);
+	}
+
+	private async reopenSession(params: {
+		sessionId: string;
+		cwd: string;
+		mcpServers?: acp.McpServer[];
+	}): Promise<ManagedPiSession> {
+		const existing = this.piSessions.findSession(params.sessionId);
+		if (existing) return existing;
+		const pending = this.reopening.get(params.sessionId);
+		if (pending) return pending;
+		const opening = this.openSession(
+			params.cwd,
+			params.mcpServers,
+			params.sessionId,
+		);
+		this.reopening.set(params.sessionId, opening);
+		try {
+			const managed = await opening;
+			this.sendTitle(managed, managed.session.sessionName);
+			return managed;
+		} finally {
+			this.reopening.delete(params.sessionId);
+		}
+	}
+
+	private async openSession(
+		cwd: string,
+		mcpServers: acp.McpServer[] | undefined,
+		existingSessionId?: string,
+	): Promise<ManagedPiSession> {
 		let managed: ManagedPiSession;
 		try {
 			managed = await this.piSessions.createSession(
-				params.cwd,
-				params.mcpServers,
+				cwd,
+				mcpServers,
+				existingSessionId,
 			);
 		} catch (error) {
 			if (error instanceof acp.RequestError) throw error;
 			const message = error instanceof Error ? error.message : String(error);
-			throw acp.RequestError.invalidParams({ cwd: params.cwd }, message);
+			throw acp.RequestError.invalidParams({ cwd }, message);
 		}
 		this.subscribeSession(managed);
 		this.sessionModes.set(managed.acpSessionId, "default");
 		setImmediate(() => this.sendAvailableCommands(managed));
+		return managed;
+	}
+
+	private sessionState(managed: ManagedPiSession) {
+		const sessionId = managed.acpSessionId;
 		return {
-			sessionId: managed.acpSessionId,
-			modes: createSessionModeState("default"),
-			configOptions: this.buildConfigOptions(managed.acpSessionId),
-			models: this.buildLegacyModels(managed.acpSessionId),
+			modes: createSessionModeState(this.sessionModes.get(sessionId) ?? "default"),
+			configOptions: this.buildConfigOptions(sessionId),
+			models: this.buildLegacyModels(sessionId),
 		};
+	}
+
+	private async replayHistory(managed: ManagedPiSession): Promise<void> {
+		const notifications = replayNotifications(
+			managed.acpSessionId,
+			managed.session.sessionManager.getBranch(),
+			managed.cwd,
+			(toolName) => managed.mcpManager?.canonicalToolName(toolName),
+		);
+		this.logger.log("Replaying Pi session history", {
+			sessionId: managed.acpSessionId,
+			updateCount: notifications.length,
+		});
+		for (const notification of notifications) {
+			await this.sendUpdate(notification);
+		}
+		this.sendUsage(managed);
 	}
 
 	async setSessionModelLegacy(

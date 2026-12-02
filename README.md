@@ -435,7 +435,7 @@ To reach the same Xcode tools from normal `pi` in a terminal, add Xcode's bridge
 - Compatibility is targeted at Xcode first, not every ACP client.
 - MCP support currently targets stdio MCP servers, especially Xcode's `xcode-tools` server.
 - Session persistence uses normal Pi session storage for the Xcode project `cwd`.
-- `session/load` and `session/resume` are not advertised yet.
+- `session/load` and `session/resume` reopen a saved Pi session by id. Load replays the chat history to Xcode. Sessions that never got a reply are not saved, so they cannot be reopened.
 - Audio prompt blocks are currently omitted with a text note.
 - Tool-call translation is intentionally pragmatic and may be refined after observing Xcode UI behavior.
 

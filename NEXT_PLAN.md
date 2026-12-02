@@ -84,6 +84,6 @@ Completed:
 
 - Xcode-first compatibility; not intended as a universal ACP adapter.
 - MCP support targets stdio MCP servers, especially Xcode's `xcode-tools` server.
-- `session/load` and `session/resume` are not advertised yet.
+- `session/load` and `session/resume` are supported. Load replays history.
 - Audio prompt blocks are omitted with a text note.
 - Tool-call translation is pragmatic and may be refined after more Xcode UI testing.

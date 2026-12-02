@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Old Xcode chats no longer fail with "Session not found" after the pi-xcode process restarts. pi-xcode now supports `session/load` and `session/resume`. It reopens the saved Pi session by id and replays the chat history, without Xcode's project context block in your messages.
 - `--model` and `--provider` are now resolved with Pi's own CLI model resolver and passed straight to the session. A model that cannot be found or has no auth now stops session creation with a clear error that lists the usable models, instead of silently falling back to another model ([#1](https://github.com/ttiimmaahh/pi-xcode/issues/1)).
 
 - The subagent hold no longer gives up on long, busy subagents. It used to end after 15 minutes even while subagents worked, so later tool calls and messages piled up until your next message. It now stays open while subagents make real progress, and ends after 10 minutes with no new turns, tools or status changes, or when the only runs left are paused or detached.

@@ -211,6 +211,10 @@ async function main(): Promise<void> {
 			xcodeAgent.authenticate(params),
 		)
 		.onRequest(session.new, ({ params }) => xcodeAgent.newSession(params))
+		.onRequest(session.load, ({ params }) => xcodeAgent.loadSession(params))
+		.onRequest(session.resume, ({ params }) =>
+			xcodeAgent.resumeSession(params),
+		)
 		.onRequest(session.setMode, ({ params }) =>
 			xcodeAgent.setSessionMode(params),
 		)

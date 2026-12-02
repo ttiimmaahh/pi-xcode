@@ -13,7 +13,7 @@ import type {
 	CreateAgentSessionFromServicesOptions,
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type * as acp from "@agentclientprotocol/sdk";
+import * as acp from "@agentclientprotocol/sdk";
 import {
 	XcodeMcpManager,
 	withPiMcpXcodeExcluded,
@@ -65,9 +65,12 @@ export class PiSessionManager {
 	async createSession(
 		cwdInput: string,
 		mcpServers?: acp.McpServer[],
+		existingSessionId?: string,
 	): Promise<ManagedPiSession> {
 		const cwd = ensureAbsolutePath(cwdInput);
-		const sessionManager = SessionManager.create(cwd);
+		const sessionManager = existingSessionId
+			? this.openExistingSession(cwd, existingSessionId)
+			: SessionManager.create(cwd);
 		const mcpManager = await XcodeMcpManager.connect(
 			mcpServers,
 			cwd,
@@ -236,6 +239,16 @@ export class PiSessionManager {
 			toolCount: session.getAllTools().length,
 		});
 		return managed;
+	}
+
+	private openExistingSession(cwd: string, sessionId: string): SessionManager {
+		const path = SessionManager.findById(cwd, sessionId);
+		if (!path) {
+			this.logger.log("Pi session file not found", { cwd, sessionId });
+			throw acp.RequestError.sessionNotFound(sessionId);
+		}
+		this.logger.log("Opening Pi session file", { sessionId, path });
+		return SessionManager.open(path, undefined, cwd);
 	}
 
 	private resolveRequestedModel(
