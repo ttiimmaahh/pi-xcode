@@ -274,34 +274,11 @@ function finishedRunIds(
 function renderRun(node: SubagentRunNode): RunView {
 	return {
 		label: runLabel(node),
-		title: truncateLine(runTitle(node)),
+		title: truncateLine(runLabel(node)),
 		text: formatSubagentRun(node),
 		status: toolStatusFor(runState(node)),
 		active: ACTIVE_STATES.has(normalizeState(runState(node))),
 	};
-}
-
-function runTitle(node: SubagentRunNode): string {
-	const line = formatNodeLine(node);
-	if (currentTool(node)) return `Subagent: ${line}`;
-	const tool = runningDescendantTool(node);
-	return tool ? `Subagent: ${line} · now: ${tool}` : `Subagent: ${line}`;
-}
-
-function currentTool(node: SubagentRunNode): string | undefined {
-	return optionalText(asRecord(node.activity).currentTool);
-}
-
-function runningDescendantTool(node: SubagentRunNode): string | undefined {
-	for (const child of node.children ?? []) {
-		if (!isRecord(child)) continue;
-		if (toolStatusFor(runState(child)) !== "in_progress") continue;
-		const tool = currentTool(child);
-		if (tool) return tool;
-		const nested = runningDescendantTool(child);
-		if (nested) return nested;
-	}
-	return undefined;
 }
 
 function madeProgress(
@@ -379,7 +356,7 @@ function createBackgroundUpdate(
 	return {
 		sessionUpdate: "tool_call_update",
 		toolCallId: cardId(runId, generation),
-		title: `Subagent: ${label} - still running in background`,
+		title: `${truncateLine(label)} (running in background)`,
 		status: "completed",
 	};
 }

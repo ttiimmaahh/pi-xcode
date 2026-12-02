@@ -41,11 +41,9 @@ const completedRunText = [
 	"  Write tests - queued",
 ].join("\n");
 
-const progressTitle =
-	"Subagent: Refactor parser - running · worker · claude-opus-5-5 · now: Edit · 3 turns · 7 tools";
+const progressTitle = "Refactor parser";
 
-const completedTitle =
-	"Subagent: Refactor parser - completed · worker · claude-opus-5-5 · now: Edit · 3 turns · 7 tools";
+const completedTitle = "Refactor parser";
 
 function snapshot(runs: SubagentRunNode[]): SubagentSnapshot {
 	return { kind: "subagent-progress", version: 1, runs };
@@ -223,7 +221,7 @@ describe("subagent progress tracker", () => {
 				sessionId: "session-1",
 				update: cardUpdate(
 					"pi-subagent-run-1-0",
-					"Subagent: Refactor parser - running · worker · claude-opus-5-5 · now: Bash · 6 turns · 14 tools",
+					progressTitle,
 					"in_progress",
 					[
 						"Refactor parser - running · worker · claude-opus-5-5 · now: Bash · 6 turns · 14 tools",
@@ -264,7 +262,7 @@ describe("subagent progress tracker", () => {
 				sessionId: "session-1",
 				update: cardUpdate(
 					"pi-subagent-run-1-0",
-					"Subagent: Refactor parser - rejected · worker · claude-opus-5-5 · now: Edit · 3 turns · 7 tools",
+					progressTitle,
 					"failed",
 					completedRunText.replace("completed", "rejected"),
 				),
@@ -333,7 +331,7 @@ describe("subagent progress tracker", () => {
 				sessionId: "session-1",
 				update: closedCard(
 					"pi-subagent-run-1-0",
-					"Subagent: Refactor parser - still running in background",
+					"Refactor parser (running in background)",
 				),
 			},
 		]);
@@ -354,7 +352,7 @@ describe("subagent progress tracker", () => {
 		expect(tracker.resume("session-1")).toEqual([]);
 	});
 
-	it("borrows the first running descendant tool for the title", () => {
+	it("uses only the run label as the title", () => {
 		const tracker = new SubagentProgressTracker();
 		const parent: SubagentRunNode = {
 			id: "run-3",
@@ -383,7 +381,7 @@ describe("subagent progress tracker", () => {
 		).toMatchObject({
 			sessionUpdate: "tool_call",
 			toolCallId: "pi-subagent-run-3-0",
-			title: "Subagent: Ship docs - running · now: Bash",
+			title: "Ship docs",
 		});
 	});
 
@@ -396,7 +394,7 @@ describe("subagent progress tracker", () => {
 			label: `Refactor   the\nparser ${filler}`,
 			state: "running",
 		};
-		const title = `Subagent: Refactor the parser ${filler} - running`;
+		const title = `Refactor the parser ${filler}`;
 		expect(tracker.update("session-1", snapshot([noisy]), true)).toEqual([
 			{
 				sessionId: "session-1",

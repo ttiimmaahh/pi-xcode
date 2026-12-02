@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Subagent cards now use the run's label as the title, like "Review iOS UI layer", in the style of Claude Agent's subagent cards. State, agent, model and the current tool moved into the card body. The status icon still shows running, done or failed.
+
 ### Fixed
 
 - Old Xcode chats no longer fail with "Session not found" after the pi-xcode process restarts. pi-xcode now supports `session/load` and `session/resume`. It reopens the saved Pi session by id and replays the chat history, without Xcode's project context block in your messages.
