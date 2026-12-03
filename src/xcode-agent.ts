@@ -1,4 +1,5 @@
 import * as acp from "@agentclientprotocol/sdk";
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { AcpClient } from "./acp/client.js";
 import { PiSessionManager } from "./pi-session-manager.js";
 import type { ManagedPiSession } from "./pi-session-manager.js";
@@ -725,9 +726,26 @@ export class XcodeAgent {
 		});
 	}
 
+	private noteSubagentLaunch(
+		sessionId: string,
+		event: AgentSessionEvent,
+	): void {
+		if (event.type === "tool_execution_start" && event.toolName === "subagent") {
+			this.subagentProgress.noteLaunch(sessionId, event.toolCallId, event.args);
+		}
+		if (event.type === "tool_execution_end" && event.toolName === "subagent") {
+			this.subagentProgress.noteLaunchResult(
+				sessionId,
+				event.toolCallId,
+				event.result,
+			);
+		}
+	}
+
 	private subscribeSession(managed: ManagedPiSession): void {
 		const sessionId = managed.acpSessionId;
 		const unsubscribe = managed.session.subscribe((event) => {
+			this.noteSubagentLaunch(sessionId, event);
 			for (const notification of piEventToAcpUpdates(
 				sessionId,
 				event,

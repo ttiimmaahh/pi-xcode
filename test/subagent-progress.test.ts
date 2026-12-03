@@ -41,9 +41,9 @@ const completedRunText = [
 	"  Write tests - queued",
 ].join("\n");
 
-const progressTitle = "Refactor parser";
+const progressTitle = "Refactor parser · running · now: Edit · 3 turns · 7 tools";
 
-const completedTitle = "Refactor parser";
+const completedTitle = "Refactor parser · completed · 3 turns · 7 tools";
 
 function snapshot(runs: SubagentRunNode[]): SubagentSnapshot {
 	return { kind: "subagent-progress", version: 1, runs };
@@ -221,7 +221,7 @@ describe("subagent progress tracker", () => {
 				sessionId: "session-1",
 				update: cardUpdate(
 					"pi-subagent-run-1-0",
-					progressTitle,
+					"Refactor parser · running · now: Bash · 6 turns · 14 tools",
 					"in_progress",
 					[
 						"Refactor parser - running · worker · claude-opus-5-5 · now: Bash · 6 turns · 14 tools",
@@ -262,7 +262,7 @@ describe("subagent progress tracker", () => {
 				sessionId: "session-1",
 				update: cardUpdate(
 					"pi-subagent-run-1-0",
-					progressTitle,
+					"Refactor parser · rejected · 3 turns · 7 tools",
 					"failed",
 					completedRunText.replace("completed", "rejected"),
 				),
@@ -352,7 +352,7 @@ describe("subagent progress tracker", () => {
 		expect(tracker.resume("session-1")).toEqual([]);
 	});
 
-	it("uses only the run label as the title", () => {
+	it("sums child progress into the title", () => {
 		const tracker = new SubagentProgressTracker();
 		const parent: SubagentRunNode = {
 			id: "run-3",
@@ -381,8 +381,46 @@ describe("subagent progress tracker", () => {
 		).toMatchObject({
 			sessionUpdate: "tool_call",
 			toolCallId: "pi-subagent-run-3-0",
-			title: "Ship docs",
+			title: "Ship docs · running · 1/2 done · now: Bash",
 		});
+	});
+
+	it("titles a run with the label it was launched with", () => {
+		const tracker = new SubagentProgressTracker();
+		tracker.noteLaunch("session-1", "call-1", { label: "Review Core DSP" });
+		tracker.noteLaunchResult("session-1", "call-1", {
+			content: [{ type: "text", text: "Async workflow [e22963ce-b489-4d3c-8ea1-b5370bc3a9a3]" }],
+		});
+		tracker.noteLaunch("session-1", "call-2", { label: "Check UI" });
+		tracker.noteLaunchResult("session-1", "call-2", {
+			details: { asyncId: "run-9" },
+		});
+		const workflow: SubagentRunNode = {
+			id: "e22963ce-b489-4d3c-8ea1-b5370bc3a9a3",
+			kind: "workflow",
+			label: "reviewer, reviewer",
+			state: "running",
+			children: [
+				{ id: "t1", kind: "step", label: "task-1", state: "running", activity: { turnCount: 12, toolCount: 22 } },
+				{ id: "t2", kind: "step", label: "task-2", state: "running", activity: { turnCount: 13, toolCount: 24 } },
+			],
+		};
+		const single: SubagentRunNode = { id: "run-9", kind: "subagent", label: "reviewer", state: "queued" };
+		const titles = tracker
+			.update("session-1", snapshot([workflow, single]), true)
+			.map((n) => (n.update as { title?: string }).title);
+		expect(titles).toEqual([
+			"Review Core DSP · running · 0/2 done · 25 turns · 46 tools",
+			"Check UI · queued",
+		]);
+	});
+
+	it("names repeated agents by count when there is no launch label", () => {
+		const tracker = new SubagentProgressTracker();
+		const workflow: SubagentRunNode = { id: "w1", kind: "workflow", label: "reviewer, reviewer", state: "running" };
+		expect(
+			tracker.update("session-1", snapshot([workflow]), true)[0]?.update,
+		).toMatchObject({ title: "2 reviewers · running" });
 	});
 
 	it("collapses whitespace and truncates long titles to one line", () => {

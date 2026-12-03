@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Subagent cards now use the run's label as the title, like "Review iOS UI layer", in the style of Claude Agent's subagent cards. State, agent, model and the current tool moved into the card body. The status icon still shows running, done or failed.
+- Subagent cards show live status in the title, like "Review Core DSP · running · 1/2 done · now: Bash · 25 turns · 46 tools". The name comes from the `label` the run was launched with. Without one, repeated agents read as "2 reviewers" instead of "reviewer, reviewer". Xcode 27 shows only the title for these cards: it never opens a card body for outside agents, and it drops a running card's text, so the title is the only place status can live.
 
 ### Fixed
 

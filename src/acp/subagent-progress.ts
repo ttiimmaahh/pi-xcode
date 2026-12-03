@@ -77,7 +77,11 @@ interface SessionProgress {
 	lastProgressAt: number;
 	runs: Map<string, RunView>;
 	cards: Map<string, RunView>;
+	launchLabels: Map<string, string>;
+	runLabels: Map<string, string>;
 }
+
+const RUN_ID_PATTERN = /\[([0-9a-f]{8}-[0-9a-f-]{27,})\]/iu;
 
 export function parseSubagentSnapshot(
 	content: unknown,
@@ -161,6 +165,24 @@ function formatCount(value: unknown, unit: string): string | undefined {
 export class SubagentProgressTracker {
 	private readonly sessions = new Map<string, SessionProgress>();
 
+	noteLaunch(sessionId: string, toolCallId: string, args: unknown): void {
+		const label = optionalText(asRecord(args).label);
+		if (!label) return;
+		this.ensureSession(sessionId).launchLabels.set(toolCallId, label);
+	}
+
+	noteLaunchResult(
+		sessionId: string,
+		toolCallId: string,
+		result: unknown,
+	): void {
+		const session = this.ensureSession(sessionId);
+		const label = session.launchLabels.get(toolCallId);
+		session.launchLabels.delete(toolCallId);
+		const runId = launchedRunId(result);
+		if (label && runId) session.runLabels.set(runId, label);
+	}
+
 	update(
 		sessionId: string,
 		snapshot: SubagentSnapshot | undefined,
@@ -172,7 +194,7 @@ export class SubagentProgressTracker {
 			if (!isRecord(run)) continue;
 			const runId = optionalText(run.id);
 			if (!runId) continue;
-			runs.set(runId, renderRun(run));
+			runs.set(runId, renderRun(run, session.runLabels.get(runId)));
 		}
 		const finished = finishedRunIds(session.runs, runs);
 		if (madeProgress(session.runs, runs)) session.lastProgressAt = Date.now();
@@ -252,6 +274,8 @@ export class SubagentProgressTracker {
 			lastProgressAt: Date.now(),
 			runs: new Map(),
 			cards: new Map(),
+			launchLabels: new Map(),
+			runLabels: new Map(),
 		};
 		this.sessions.set(sessionId, session);
 		return session;
@@ -271,14 +295,96 @@ function finishedRunIds(
 	return finished;
 }
 
-function renderRun(node: SubagentRunNode): RunView {
+function launchedRunId(result: unknown): string | undefined {
+	const record = asRecord(result);
+	const details = asRecord(record.details);
+	const id = optionalText(details.asyncId) ?? optionalText(details.runId);
+	if (id) return id;
+	const content = Array.isArray(record.content) ? record.content : [];
+	for (const block of content) {
+		const text = asRecord(block).text;
+		if (typeof text !== "string") continue;
+		const match = RUN_ID_PATTERN.exec(text);
+		if (match) return match[1];
+	}
+	return undefined;
+}
+
+function renderRun(node: SubagentRunNode, launchLabel?: string): RunView {
+	const label = launchLabel ?? displayLabel(node);
 	return {
-		label: runLabel(node),
-		title: truncateLine(runLabel(node)),
+		label,
+		title: truncateLine([label, ...titleStatus(node)].join(" · ")),
 		text: formatSubagentRun(node),
 		status: toolStatusFor(runState(node)),
 		active: ACTIVE_STATES.has(normalizeState(runState(node))),
 	};
+}
+
+function displayLabel(node: SubagentRunNode): string {
+	const label = runLabel(node);
+	const names = label.split(", ");
+	if (names.length < 2 || new Set(names).size !== 1) return label;
+	return `${names.length} ${names[0]}s`;
+}
+
+function titleStatus(node: SubagentRunNode): string[] {
+	const children = (node.children ?? []).filter(isRecord);
+	const leaves = leafNodes(node);
+	const parts = [optionalText(node.state)];
+	if (children.length > 1) {
+		const done = children.filter(
+			(child) => toolStatusFor(runState(child)) !== "in_progress",
+		).length;
+		parts.push(`${done}/${children.length} done`);
+	}
+	const tool = runningTool(node);
+	if (tool) parts.push(`now: ${tool}`);
+	parts.push(
+		formatCount(sumActivity(leaves, "turnCount"), "turns"),
+		formatCount(sumActivity(leaves, "toolCount"), "tools"),
+	);
+	return parts.filter((part): part is string => part !== undefined);
+}
+
+function leafNodes(node: SubagentRunNode): SubagentRunNode[] {
+	const children = (node.children ?? []).filter(isRecord);
+	if (!children.length) return [node];
+	const leaves = children.flatMap(leafNodes);
+	return hasActivity(node) && !leaves.some(hasActivity) ? [node] : leaves;
+}
+
+function hasActivity(node: SubagentRunNode): boolean {
+	const activity = asRecord(node.activity);
+	return (
+		typeof activity.turnCount === "number" ||
+		typeof activity.toolCount === "number"
+	);
+}
+
+function sumActivity(
+	nodes: SubagentRunNode[],
+	key: "turnCount" | "toolCount",
+): number | undefined {
+	let total: number | undefined;
+	for (const node of nodes) {
+		const value = asRecord(node.activity)[key];
+		if (typeof value !== "number" || !Number.isFinite(value)) continue;
+		total = (total ?? 0) + value;
+	}
+	return total;
+}
+
+function runningTool(node: SubagentRunNode): string | undefined {
+	if (toolStatusFor(runState(node)) !== "in_progress") return undefined;
+	const own = optionalText(asRecord(node.activity).currentTool);
+	if (own) return own;
+	for (const child of node.children ?? []) {
+		if (!isRecord(child)) continue;
+		const tool = runningTool(child);
+		if (tool) return tool;
+	}
+	return undefined;
 }
 
 function madeProgress(
