@@ -31,6 +31,34 @@ node --version
 
 ## Install
 
+There are two ways to install `pi-xcode`. Pick one.
+
+### Option A: as a Pi package (recommended)
+
+Install it with Pi:
+
+```bash
+pi install npm:@ttiimmaahh/pi-xcode
+```
+
+Then start Pi and run:
+
+```text
+/xcode-setup
+```
+
+This writes a small launcher script to `~/.pi/agent/pi-xcode/bin/pi-xcode` and prints what to enter in Xcode. The launcher runs `pi-xcode` on the Pi you already have installed, so the two never drift apart. Pi also refreshes the launcher each time it starts, so a Pi or Node upgrade does not break it.
+
+Update it with the rest of your Pi packages:
+
+```bash
+pi update --extensions
+```
+
+The Xcode **Executable** path stays the same across updates.
+
+### Option B: as a global npm package
+
 Install the published package globally:
 
 ```bash
@@ -53,9 +81,9 @@ npm update -g @ttiimmaahh/pi-xcode
 npm install -g @ttiimmaahh/pi-xcode@latest
 ```
 
-`pi-xcode` is a standalone ACP executable that Xcode launches directly. It is not currently loaded as a normal Pi extension package, so `pi update --extensions` does not update the globally installed `pi-xcode` binary unless you intentionally installed and pointed Xcode at a Pi-managed package copy. For the recommended setup, use npm's global update command above.
+This install brings its own copy of the Pi SDK. npm installs it for you as a peer dependency. If you set npm's `legacy-peer-deps` option, install `@earendil-works/pi-coding-agent` and `typebox` globally as well.
 
-For local development from a source checkout:
+### Local development
 
 ```bash
 git clone https://github.com/ttiimmaahh/pi-xcode.git
@@ -63,6 +91,8 @@ cd pi-xcode
 npm install
 npm run build
 ```
+
+To try the Pi package from a checkout, run `pi install ./` in the repo after building, then `/xcode-setup` in Pi.
 
 Make sure Pi itself is authenticated/configured before launching from Xcode:
 
@@ -77,7 +107,25 @@ or configure provider API keys in your shell environment / Pi auth storage.
 
 > **Requires Xcode 27+.** If your Xcode Settings → Intelligence pane does not have custom agent support, you are probably running Xcode 26 or earlier. Install/use the Xcode 27 beta or newer before configuring `pi-xcode`.
 
-### Recommended setup: installed npm package
+### Setup with the Pi package
+
+Run `/xcode-setup` in Pi. Then configure Xcode:
+
+1. Open Xcode Settings.
+2. Go to **Intelligence**.
+3. In **Agents**, click **Add an Agent…**.
+4. Fill the sheet:
+
+   | Xcode field | Value |
+   | --- | --- |
+   | **Name** | `Pi` or `pi-xcode` |
+   | **Executable** | `~/.pi/agent/pi-xcode/bin/pi-xcode`, written out in full, like `/Users/you/.pi/agent/pi-xcode/bin/pi-xcode` |
+   | **Interpreter** | leave blank |
+   | **Arguments** | optional; enter one argv token per Xcode row |
+
+The launcher already holds the absolute Node path, so Xcode does not need an interpreter. The Arguments advice below applies to both setups.
+
+### Setup with the global npm package
 
 After installing globally, find the exact paths Xcode needs.
 
@@ -455,7 +503,15 @@ PI_XCODE_SMOKE_PROMPT=1 npm run smoke
 
 ## Updating
 
-For the recommended global npm install, update with:
+For the Pi package install, update with:
+
+```bash
+pi update --extensions
+```
+
+The launcher path does not change, so Xcode needs no changes. If `pi-xcode` ever stops launching after you move or reinstall Pi or Node, run `/xcode-setup` again.
+
+For the global npm install, update with:
 
 ```bash
 npm update -g @ttiimmaahh/pi-xcode
@@ -479,7 +535,7 @@ pi-xcode --version
 npm view @ttiimmaahh/pi-xcode version
 ```
 
-Release notes are published in `CHANGELOG.md`, GitHub Releases, and npm package versions. Because `pi-xcode` runs as a standalone Xcode ACP agent rather than a Pi-loaded extension, Pi's extension updater is not the primary update channel.
+Release notes are published in `CHANGELOG.md`, GitHub Releases, and npm package versions. With the Pi package install, Pi shows new changelog entries after `pi update --extensions`.
 
 ## Releasing
 

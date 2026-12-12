@@ -14,6 +14,11 @@
       "import": "./dist/index.js"
     }
   },
+  "pi": {
+    "extensions": [
+      "./dist/extension.js"
+    ]
+  },
   "files": [
     "dist",
     "docs",
@@ -53,14 +58,18 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.0",
-    "@earendil-works/pi-coding-agent": "^1.7.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "typebox": "^1.3.2",
     "zod": "^4.1.13"
   },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
   "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.7.0",
     "@types/node": "^26.0.1",
     "tsx": "^4.22.4",
+    "typebox": "^1.3.2",
     "typescript": "^6.0.3",
     "vitest": "^4.1.9"
   }

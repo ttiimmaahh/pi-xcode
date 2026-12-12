@@ -4,6 +4,7 @@
 
 ### Changed
 
+- `@earendil-works/pi-coding-agent` and `typebox` are now peer dependencies, as Pi packages require. `npm install -g` still installs them for you.
 - Subagent cards show live status in the title, like "Review Core DSP · running · 1/2 done · now: Bash · 25 turns · 46 tools". The name comes from the `label` the run was launched with. Without one, repeated agents read as "2 reviewers" instead of "reviewer, reviewer". Xcode 27 shows only the title for these cards: it never opens a card body for outside agents, and it drops a running card's text, so the title is the only place status can live.
 
 ### Fixed
@@ -18,6 +19,7 @@
 
 ### Added
 
+- Install `pi-xcode` as a Pi package with `pi install npm:@ttiimmaahh/pi-xcode`, then run `/xcode-setup`. It writes a launcher at `~/.pi/agent/pi-xcode/bin/pi-xcode` for Xcode's **Executable** field. The launcher runs on the Pi you already have, and `pi update --extensions` keeps it current. The global npm install still works.
 - Show Pi's thinking as Xcode's live italic status line.
 - Show file diffs and `+/-` counts in Xcode as soon as an `edit` or `write` starts.
 - Fill Xcode's context meter from Pi's real context usage and session cost (`usage_update`) after each model turn, compaction and model switch.

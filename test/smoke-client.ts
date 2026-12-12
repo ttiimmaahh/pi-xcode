@@ -47,10 +47,15 @@ function writeSavedSession(): { cwd: string; sessionId: string; cleanup(): void 
 
 async function main(): Promise<void> {
 	const runPrompt = process.env.PI_XCODE_SMOKE_PROMPT === "1";
-	const child = spawn(process.execPath, ["dist/cli.js", "--debug"], {
-		cwd: process.cwd(),
-		stdio: ["pipe", "pipe", "inherit"],
-	});
+	const command = process.env.PI_XCODE_SMOKE_COMMAND;
+	const child = spawn(
+		command ?? process.execPath,
+		command ? ["--debug"] : ["dist/cli.js", "--debug"],
+		{
+			cwd: process.cwd(),
+			stdio: ["pipe", "pipe", "inherit"],
+		},
+	);
 
 	const input = Writable.toWeb(child.stdin!);
 	const output = Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>;
