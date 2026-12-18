@@ -8,6 +8,12 @@ export interface AcpClient {
 	createElicitation(
 		params: acp.CreateElicitationRequest,
 	): Promise<acp.CreateElicitationResponse>;
+	readTextFile?(
+		params: acp.ReadTextFileRequest,
+	): Promise<acp.ReadTextFileResponse>;
+	writeTextFile?(
+		params: acp.WriteTextFileRequest,
+	): Promise<acp.WriteTextFileResponse>;
 }
 
 export function wrapAcpClient(client: acp.AgentContext): AcpClient {
@@ -18,5 +24,9 @@ export function wrapAcpClient(client: acp.AgentContext): AcpClient {
 			client.request(acp.methods.client.session.requestPermission, params),
 		createElicitation: (params) =>
 			client.request(acp.methods.client.elicitation.create, params),
+		readTextFile: (params) =>
+			client.request(acp.methods.client.fs.readTextFile, params),
+		writeTextFile: (params) =>
+			client.request(acp.methods.client.fs.writeTextFile, params),
 	};
 }

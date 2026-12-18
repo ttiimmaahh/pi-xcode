@@ -2,12 +2,32 @@
 
 ## Unreleased
 
+### Changed
+
+- `@earendil-works/pi-coding-agent` and `typebox` are now peer dependencies, as Pi packages require. `npm install -g` still installs them for you.
+- Subagent cards show live status in the title, like "Review Core DSP · running · 1/2 done · now: Bash · 25 turns · 46 tools". The name comes from the `label` the run was launched with. Without one, repeated agents read as "2 reviewers" instead of "reviewer, reviewer". Xcode 27 shows only the title for these cards: it never opens a card body for outside agents, and it drops a running card's text, so the title is the only place status can live.
+
 ### Fixed
 
+- Old Xcode chats no longer fail with "Session not found" after the pi-xcode process restarts. pi-xcode now supports `session/load` and `session/resume`. It reopens the saved Pi session by id and replays the chat history, without Xcode's project context block in your messages.
 - `--model` and `--provider` are now resolved with Pi's own CLI model resolver and passed straight to the session. A model that cannot be found or has no auth now stops session creation with a clear error that lists the usable models, instead of silently falling back to another model ([#1](https://github.com/ttiimmaahh/pi-xcode/issues/1)).
+
+- The subagent hold no longer gives up on long, busy subagents. It used to end after 15 minutes even while subagents worked, so later tool calls and messages piled up until your next message. It now stays open while subagents make real progress, and ends after 10 minutes with no new turns, tools or status changes, or when the only runs left are paused or detached.
+- Ask-user, plan-mode and TodoWrite tools now always answer in their own conversation, even when another conversation starts a turn while this one is still running.
+- Deleting every task now clears Xcode's plan panel.
+- If two MCP servers offer a tool with the same name, the first one wins and the duplicate is skipped with a log line.
 
 ### Added
 
+- Install `pi-xcode` as a Pi package with `pi install npm:@ttiimmaahh/pi-xcode`, then run `/xcode-setup`. It writes a launcher at `~/.pi/agent/pi-xcode/bin/pi-xcode` for Xcode's **Executable** field. The launcher runs on the Pi you already have, and `pi update --extensions` keeps it current. The global npm install still works.
+- Show Pi's thinking as Xcode's live italic status line.
+- Show file diffs and `+/-` counts in Xcode as soon as an `edit` or `write` starts.
+- Fill Xcode's context meter from Pi's real context usage and session cost (`usage_update`) after each model turn, compaction and model switch.
+- Title each conversation from Pi's session name, or the first line of the first message (`session_info_update`).
+- List slash commands in Xcode's composer (`available_commands_update`): `/plan`, Pi prompt templates, `/skill:<name>` when skill commands are on, and extension commands.
+- Add experimental `--xcode-file-writes`, which sends Pi `edit`/`write` changes through Xcode's `fs/read_text_file` and `fs/write_text_file` so edits start from the editor's unsaved text.
+- Show files changed by background pi-subagents runs as diff cards. pi-xcode follows each run's `events.jsonl`. Subagent writes are diffed against the last git commit, since the file is already written when pi-xcode sees the event. If Xcode ever sends the ACP `subagents` capability, each run is sent as a child session instead.
+- Give Xcode MCP tool calls their full `mcp__xcode-tools__<Tool>` title and structured output, so Xcode draws its own build, test and preview cards.
 - Advertise `model` and `thinking` session config options so Xcode can switch the Pi model and thinking level per conversation.
 
 ### Changed
@@ -15,6 +35,10 @@
 - Update `@earendil-works/pi-coding-agent` from `^0.80.10` to `^1.7.0`. The old SDK did not know newer models, which was one cause of the fallback.
 - Update `@agentclientprotocol/sdk` from `^1.1.0` to `^2.12.0`. 2.x removed the old `AgentSideConnection` API, so the adapter now uses the `agent()` app builder and a small `AcpClient` wrapper (`src/acp/client.ts`).
 - Accept `max` as a `--thinking` level.
+- Stop no longer aborts Pi right away. If a new message arrives within 1.5 seconds, Pi gets it as a steer and keeps working. Otherwise Pi aborts after 1.5 seconds, so a running tool can keep going for that long after Stop. `--no-subagent-hold` does not change this.
+- Messages sent while Pi is busy now always steer the current turn instead of failing.
+- Each `todo` call now shows one TodoWrite card instead of a tool card plus a TodoWrite card.
+- Ask-user questions no longer add a separate "Other" text field. Type a custom answer in the main field instead.
 
 ## 0.2.4 - 2026-07-17
 

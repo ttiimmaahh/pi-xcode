@@ -1,15 +1,21 @@
+import { readFileSync, statSync } from "node:fs";
 import type * as acp from "@agentclientprotocol/sdk";
 import { ensureAbsolutePath } from "../util/paths.js";
+
+const MAX_DIFF_FILE_BYTES = 1_000_000;
+
+export function isDiffTool(toolName: string): boolean {
+	return toolName === "edit" || toolName === "write";
+}
 
 export function toolDiffContent(
 	toolName: string,
 	args: unknown,
-	result: unknown,
 	cwd: string,
 ): acp.ToolCallContent[] | undefined {
 	const input = asRecord(args);
 	if (toolName === "edit") return editDiffContent(input, cwd);
-	if (toolName === "write") return writeDiffContent(input, result, cwd);
+	if (toolName === "write") return writeDiffContent(input, cwd);
 	return undefined;
 }
 
@@ -42,33 +48,34 @@ function editDiffContent(
 
 function writeDiffContent(
 	input: Record<string, unknown>,
-	result: unknown,
 	cwd: string,
 ): acp.ToolCallContent[] | undefined {
 	if (typeof input.path !== "string" || typeof input.content !== "string")
 		return undefined;
+	const path = ensureAbsolutePath(input.path, cwd);
+	const oldText = readExistingFile(path);
+	if (oldText === undefined) return undefined;
 	return [
 		{
 			type: "diff",
-			path: ensureAbsolutePath(input.path, cwd),
-			oldText: extractPreviousContent(result),
+			path,
+			oldText,
 			newText: input.content,
 		},
 	];
 }
 
-function extractPreviousContent(result: unknown): string | null {
-	const details = asRecord(asRecord(result).details);
-	for (const key of [
-		"oldText",
-		"oldContent",
-		"previousText",
-		"previousContent",
-	]) {
-		const value = details[key];
-		if (typeof value === "string") return value;
+function readExistingFile(path: string): string | null | undefined {
+	try {
+		const stat = statSync(path);
+		if (!stat.isFile() || stat.size > MAX_DIFF_FILE_BYTES) return undefined;
+		const text = readFileSync(path, "utf8");
+		return text.includes("\u0000") ? undefined : text;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT"
+			? null
+			: undefined;
 	}
-	return null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

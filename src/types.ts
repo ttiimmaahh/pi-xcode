@@ -18,6 +18,8 @@ export interface PiXcodeOptions {
 	noXcodeMcp?: boolean;
 	xcodeMcpTools?: string[];
 	excludeXcodeMcpTools?: string[];
+	noSubagentHold?: boolean;
+	xcodeFileWrites?: boolean;
 }
 
 export interface DebugLogger {

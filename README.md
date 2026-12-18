@@ -31,6 +31,34 @@ node --version
 
 ## Install
 
+There are two ways to install `pi-xcode`. Pick one.
+
+### Option A: as a Pi package (recommended)
+
+Install it with Pi:
+
+```bash
+pi install npm:@ttiimmaahh/pi-xcode
+```
+
+Then start Pi and run:
+
+```text
+/xcode-setup
+```
+
+This writes a small launcher script to `~/.pi/agent/pi-xcode/bin/pi-xcode` and prints what to enter in Xcode. The launcher runs `pi-xcode` on the Pi you already have installed, so the two never drift apart. Pi also refreshes the launcher each time it starts, so a Pi or Node upgrade does not break it.
+
+Update it with the rest of your Pi packages:
+
+```bash
+pi update --extensions
+```
+
+The Xcode **Executable** path stays the same across updates.
+
+### Option B: as a global npm package
+
 Install the published package globally:
 
 ```bash
@@ -53,9 +81,9 @@ npm update -g @ttiimmaahh/pi-xcode
 npm install -g @ttiimmaahh/pi-xcode@latest
 ```
 
-`pi-xcode` is a standalone ACP executable that Xcode launches directly. It is not currently loaded as a normal Pi extension package, so `pi update --extensions` does not update the globally installed `pi-xcode` binary unless you intentionally installed and pointed Xcode at a Pi-managed package copy. For the recommended setup, use npm's global update command above.
+This install brings its own copy of the Pi SDK. npm installs it for you as a peer dependency. If you set npm's `legacy-peer-deps` option, install `@earendil-works/pi-coding-agent` and `typebox` globally as well.
 
-For local development from a source checkout:
+### Local development
 
 ```bash
 git clone https://github.com/ttiimmaahh/pi-xcode.git
@@ -63,6 +91,8 @@ cd pi-xcode
 npm install
 npm run build
 ```
+
+To try the Pi package from a checkout, run `pi install ./` in the repo after building, then `/xcode-setup` in Pi.
 
 Make sure Pi itself is authenticated/configured before launching from Xcode:
 
@@ -77,7 +107,25 @@ or configure provider API keys in your shell environment / Pi auth storage.
 
 > **Requires Xcode 27+.** If your Xcode Settings → Intelligence pane does not have custom agent support, you are probably running Xcode 26 or earlier. Install/use the Xcode 27 beta or newer before configuring `pi-xcode`.
 
-### Recommended setup: installed npm package
+### Setup with the Pi package
+
+Run `/xcode-setup` in Pi. Then configure Xcode:
+
+1. Open Xcode Settings.
+2. Go to **Intelligence**.
+3. In **Agents**, click **Add an Agent…**.
+4. Fill the sheet:
+
+   | Xcode field | Value |
+   | --- | --- |
+   | **Name** | `Pi` or `pi-xcode` |
+   | **Executable** | `~/.pi/agent/pi-xcode/bin/pi-xcode`, written out in full, like `/Users/you/.pi/agent/pi-xcode/bin/pi-xcode` |
+   | **Interpreter** | leave blank |
+   | **Arguments** | optional; enter one argv token per Xcode row |
+
+The launcher already holds the absolute Node path, so Xcode does not need an interpreter. The Arguments advice below applies to both setups.
+
+### Setup with the global npm package
 
 After installing globally, find the exact paths Xcode needs.
 
@@ -286,9 +334,30 @@ XcodeWrite,UpdateTargetBuildSetting,DeviceInteractionStartSession
 --no-xcode-mcp
 --xcode-mcp-tools <comma,separated,allowlist>
 --exclude-xcode-mcp-tools <comma,separated,denylist>
+--no-subagent-hold
+--xcode-file-writes
 ```
 
 `--flag=value` is supported for value flags, but separate Xcode rows are easier to inspect and less error-prone.
+
+## Messages sent while Pi is working
+
+Xcode 27 does not pass mid-turn messages to custom ACP agents. It queues them and sends them when the turn ends. `pi-xcode` works around this in two ways:
+
+- If Xcode cancels a turn and sends a new message within 1.5 seconds, Pi keeps working and gets the new message as a steer. A plain Stop still aborts Pi after 1.5 seconds.
+- While background subagents run, the Xcode turn stays open so their results show up live. Xcode only shows agent updates during an open turn. To send a message during this wait, press Stop and then send. Pi is idle, so nothing is lost, and the subagents keep running.
+- The hold has no time limit while subagents make progress. It ends after 10 minutes with no new turns, tools or status changes from any subagent. Paused or detached runs do not hold the turn.
+- Subagent progress comes from the [pi-subagents](https://www.npmjs.com/package/pi-subagents) extension (its `subagent-async` widget). Without it, there is nothing to hold for.
+- Files that background subagents edit or write show up as diff cards, labeled with the subagent's name. Changes made while no turn is open appear at the start of your next turn. Subagent writes are diffed against the last git commit, so a card can include your own uncommitted edits to that file. A write to an untracked file shows as a new file.
+- Pass `--no-subagent-hold` to end the turn as soon as Pi's main agent is idle. Queued messages then go through right away, but subagent results stay hidden until your next message.
+
+## Editing through Xcode (experimental)
+
+Pass `--xcode-file-writes` to send Pi's `edit` and `write` changes through Xcode's ACP file methods (`fs/read_text_file`, `fs/write_text_file`) instead of writing to disk directly.
+
+- Edits start from the text Xcode has open, including unsaved changes.
+- If Xcode refuses a write, for example a path outside the workspace, Pi writes to disk instead and logs it.
+- Pi's `read` tool still reads from disk.
 
 ## Debug logs
 
@@ -388,12 +457,33 @@ Validated tools include:
 
 Xcode may also expose build, run, test, device/simulator, target setting, entitlement, localization, documentation, and diagnostics tools. These can affect your project or connected devices. Use `--xcode-mcp-tools`, `--exclude-xcode-mcp-tools`, or `--no-xcode-mcp` if you want a narrower tool surface.
 
+### Using Xcode tools from terminal Pi (pi-mcp-adapter)
+
+To reach the same Xcode tools from normal `pi` in a terminal, add Xcode's bridge to `pi-mcp-adapter` as a server named `xcode`:
+
+```json
+{
+  "mcpServers": {
+    "xcode": {
+      "command": "/Applications/Xcode.app/Contents/Developer/usr/bin/mcpbridge",
+      "args": [],
+      "lifecycle": "lazy-keep-alive",
+      "directTools": false
+    }
+  }
+}
+```
+
+- Use the full `mcpbridge` path. `xcrun mcpbridge` fails when `xcode-select` points at the Command Line Tools.
+- Xcode must be running with a project open.
+- Inside Xcode, `pi-xcode` already has these tools natively, so it hides the adapter's `mcp__xcode` tools to avoid a second bridge.
+
 ## Known limitations
 
 - Compatibility is targeted at Xcode first, not every ACP client.
 - MCP support currently targets stdio MCP servers, especially Xcode's `xcode-tools` server.
 - Session persistence uses normal Pi session storage for the Xcode project `cwd`.
-- `session/load` and `session/resume` are not advertised yet.
+- `session/load` and `session/resume` reopen a saved Pi session by id. Load replays the chat history to Xcode. Sessions that never got a reply are not saved, so they cannot be reopened.
 - Audio prompt blocks are currently omitted with a text note.
 - Tool-call translation is intentionally pragmatic and may be refined after observing Xcode UI behavior.
 
@@ -413,7 +503,15 @@ PI_XCODE_SMOKE_PROMPT=1 npm run smoke
 
 ## Updating
 
-For the recommended global npm install, update with:
+For the Pi package install, update with:
+
+```bash
+pi update --extensions
+```
+
+The launcher path does not change, so Xcode needs no changes. If `pi-xcode` ever stops launching after you move or reinstall Pi or Node, run `/xcode-setup` again.
+
+For the global npm install, update with:
 
 ```bash
 npm update -g @ttiimmaahh/pi-xcode
@@ -437,7 +535,7 @@ pi-xcode --version
 npm view @ttiimmaahh/pi-xcode version
 ```
 
-Release notes are published in `CHANGELOG.md`, GitHub Releases, and npm package versions. Because `pi-xcode` runs as a standalone Xcode ACP agent rather than a Pi-loaded extension, Pi's extension updater is not the primary update channel.
+Release notes are published in `CHANGELOG.md`, GitHub Releases, and npm package versions. With the Pi package install, Pi shows new changelog entries after `pi update --extensions`.
 
 ## Releasing
 
