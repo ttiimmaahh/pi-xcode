@@ -1,17 +1,20 @@
+import type { AcpClient } from "./acp/client.js";
 import {
 	createAgentSessionFromServices,
 	createAgentSessionServices,
+	resolveCliModel,
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type {
 	AgentSession,
+	AgentSessionServices,
 	CreateAgentSessionFromServicesOptions,
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type * as acp from "@agentclientprotocol/sdk";
 import { XcodeMcpManager } from "./mcp/xcode-mcp-manager.js";
-import type { PiXcodeOptions } from "./types.js";
+import type { PiXcodeOptions, ThinkingLevel } from "./types.js";
 import type { DebugLogger } from "./types.js";
 import { createAskUserQuestionTool } from "./acp/ask-user-question-tool.js";
 import { createEnterPlanModeTool } from "./acp/enter-plan-mode-tool.js";
@@ -19,17 +22,21 @@ import { createExitPlanModeTool } from "./acp/exit-plan-mode-tool.js";
 import { createTodoWriteTool } from "./acp/todo-write-tool.js";
 import { createWebSearchTool } from "./acp/web-search-tool.js";
 import { ensureAbsolutePath } from "./util/paths.js";
+import { formatModelNotFound } from "./model-selection.js";
+
+type PiModel = NonNullable<AgentSession["model"]>;
 
 export interface ManagedPiSession {
 	acpSessionId: string;
 	cwd: string;
 	session: AgentSession;
+	listAvailableModels(): readonly PiModel[];
 	mcpManager?: XcodeMcpManager;
 }
 
 export interface PiSessionManagerHooks {
 	getActiveAcpSessionId(): string | undefined;
-	getConnection(): acp.AgentSideConnection | undefined;
+	getConnection(): AcpClient | undefined;
 	onEnterPlanMode(sessionId: string): Promise<void> | void;
 	onExitPlanApproved(sessionId: string): Promise<void> | void;
 	onExitPlanRejected(sessionId: string): Promise<void> | void;
@@ -56,23 +63,7 @@ export class PiSessionManager {
 			this.options,
 			this.logger,
 		);
-		const hasModelOverrides = Boolean(
-			this.options.model || this.options.provider || this.options.thinking,
-		);
 		const settingsManager = SettingsManager.create(cwd);
-		if (hasModelOverrides) {
-			settingsManager.applyOverrides({
-				defaultProvider: this.options.provider,
-				defaultModel: this.options.model,
-				defaultThinkingLevel: this.options.thinking,
-			});
-			this.logger.log("Applied Pi model settings overrides", {
-				provider: this.options.provider,
-				model: this.options.model,
-				thinking: this.options.thinking,
-			});
-		}
-
 		const services = await createAgentSessionServices({ cwd, settingsManager });
 		const configuredModels = services.modelRuntime.getModels();
 		const availableModels = await services.modelRuntime.getAvailable();
@@ -98,6 +89,16 @@ export class PiSessionManager {
 			services,
 			sessionManager,
 		};
+		try {
+			const requested = this.resolveRequestedModel(services, availableModels);
+			if (requested?.model) createOptions.model = requested.model;
+			if (requested?.thinkingLevel)
+				createOptions.thinkingLevel = requested.thinkingLevel;
+		} catch (error) {
+			this.logger.error("Requested model rejected", error);
+			await mcpManager?.dispose();
+			throw error;
+		}
 
 		if (this.options.tools) createOptions.tools = this.options.tools;
 		if (this.options.excludeTools)
@@ -174,6 +175,7 @@ export class PiSessionManager {
 			acpSessionId: session.sessionId,
 			cwd,
 			session,
+			listAvailableModels: () => services.modelRuntime.getAvailableSnapshot(),
 			mcpManager,
 		};
 		this.sessions.set(managed.acpSessionId, managed);
@@ -189,6 +191,51 @@ export class PiSessionManager {
 			toolCount: session.getAllTools().length,
 		});
 		return managed;
+	}
+
+	private resolveRequestedModel(
+		services: AgentSessionServices,
+		availableModels: readonly PiModel[],
+	): { model: PiModel; thinkingLevel?: ThinkingLevel } | undefined {
+		const { provider, model } = this.options;
+		if (!provider && !model) return undefined;
+		const requested = [provider, model].filter(Boolean).join("/");
+		if (!model) {
+			const wanted = provider!.toLowerCase();
+			const first = availableModels.find(
+				(m) => m.provider.toLowerCase() === wanted,
+			);
+			if (first) return { model: first };
+			throw new Error(
+				formatModelNotFound(requested, "provider has no usable models", availableModels),
+			);
+		}
+		const result = resolveCliModel({
+			cliProvider: provider,
+			cliModel: model,
+			modelRuntime: services.modelRuntime,
+		});
+		if (result.warning) this.logger.log("Pi model warning", { warning: result.warning });
+		const found = result.model;
+		if (found && !availableModels.some((m) => isSameModel(m, found))) {
+			const reason = services.modelRuntime.hasConfiguredAuth(found.provider)
+				? "model not found"
+				: `no auth configured for provider "${found.provider}"`;
+			this.logger.log("Requested model not usable", { requested, reason });
+			throw new Error(formatModelNotFound(requested, reason, availableModels));
+		}
+		if (found) {
+			this.logger.log("Resolved requested model", {
+				requested,
+				provider: found.provider,
+				model: found.id,
+				thinkingLevel: result.thinkingLevel,
+			});
+			return { model: found, thinkingLevel: result.thinkingLevel };
+		}
+		const reason = result.error ?? "model not found";
+		this.logger.log("Requested model not found", { requested, reason });
+		throw new Error(formatModelNotFound(requested, reason, availableModels));
 	}
 
 	getSession(acpSessionId: string): ManagedPiSession {
@@ -220,6 +267,10 @@ export class PiSessionManager {
 			),
 		);
 	}
+}
+
+function isSameModel(left: PiModel, right: PiModel): boolean {
+	return left.provider === right.provider && left.id === right.id;
 }
 
 function summarizeProviders(

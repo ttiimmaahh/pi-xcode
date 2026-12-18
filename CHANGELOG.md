@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `--model` and `--provider` are now resolved with Pi's own CLI model resolver and passed straight to the session. A model that cannot be found or has no auth now stops session creation with a clear error that lists the usable models, instead of silently falling back to another model ([#1](https://github.com/ttiimmaahh/pi-xcode/issues/1)).
+
+### Added
+
+- Advertise `model` and `thinking` session config options so Xcode can switch the Pi model and thinking level per conversation.
+
+### Changed
+
+- Update `@earendil-works/pi-coding-agent` from `^0.80.10` to `^1.7.0`. The old SDK did not know newer models, which was one cause of the fallback.
+- Update `@agentclientprotocol/sdk` from `^1.1.0` to `^2.12.0`. 2.x removed the old `AgentSideConnection` API, so the adapter now uses the `agent()` app builder and a small `AcpClient` wrapper (`src/acp/client.ts`).
+- Accept `max` as a `--thinking` level.
+
 ## 0.2.4 - 2026-07-17
 
 Updates the embedded Pi SDK integration for the latest Pi release.

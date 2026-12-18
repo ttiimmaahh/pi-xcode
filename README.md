@@ -280,7 +280,7 @@ XcodeWrite,UpdateTargetBuildSetting,DeviceInteractionStartSession
 --debug-log <path>
 --provider <provider>
 --model <model-or-provider/model>
---thinking <off|minimal|low|medium|high|xhigh>
+--thinking <off|minimal|low|medium|high|xhigh|max>
 --tools <comma,separated,allowlist>
 --exclude-tools <comma,separated,denylist>
 --no-xcode-mcp
@@ -342,9 +342,13 @@ Xcode launched the process but did not create a session. Re-open the Xcode Intel
 
 Pi session creation, extension loading, provider setup, or model selection failed. Inspect nearby `Pi service diagnostic`, `Pi model fallback`, or error entries in the debug log.
 
-### Model falls back to Cloudflare/default unexpectedly
+### Choosing a model inside Xcode
 
-The requested provider/model settings were not applied or the provider was not registered/available. Confirm:
+`pi-xcode` advertises **Model** and **Thinking** session options. If Xcode shows them, you can switch models per conversation without editing Arguments. The list holds every Pi model that has auth set up. `--model` only sets the starting choice.
+
+### Requested model is rejected
+
+If `--model` or `--provider` names a model that Pi cannot find or has no auth for, `pi-xcode` refuses to start the session. It does not fall back to another model. The error lists the usable `provider/model` values. `--model provider/id:high` also sets the thinking level, unless `--thinking` is given. `--provider` alone picks that provider's first usable model. Confirm:
 
 - argument rows parse as expected in the `parsedOptions` log entry
 - extension-registered providers appear in the Pi provider summaries

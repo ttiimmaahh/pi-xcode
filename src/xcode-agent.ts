@@ -1,16 +1,26 @@
 import * as acp from "@agentclientprotocol/sdk";
+import type { AcpClient } from "./acp/client.js";
 import { PiSessionManager } from "./pi-session-manager.js";
 import type { ManagedPiSession } from "./pi-session-manager.js";
 import { acpPromptToPiPrompt } from "./translators/acp-to-pi.js";
 import { piEventToAcpUpdates } from "./translators/pi-to-acp.js";
 import { defaultDebugLogPath } from "./util/debug.js";
 import type { DebugLogger, PiXcodeOptions } from "./types.js";
+import {
+	createLegacyModelState,
+	createModelConfigOption,
+	createThinkingConfigOption,
+	findModelByValue,
+	MODEL_CONFIG_ID,
+	THINKING_CONFIG_ID,
+} from "./model-selection.js";
+import type { LegacyModelState } from "./model-selection.js";
 
 type SessionModeId = "default" | "plan";
 
-export class XcodeAgent implements acp.Agent {
+export class XcodeAgent {
 	private readonly piSessions: PiSessionManager;
-	private connection: acp.AgentSideConnection | undefined;
+	private connection: AcpClient | undefined;
 	private readonly cancelledPrompts = new Set<string>();
 	private readonly sessionModes = new Map<string, SessionModeId>();
 	private readonly toolsBeforePlanMode = new Map<string, string[]>();
@@ -32,7 +42,7 @@ export class XcodeAgent implements acp.Agent {
 		});
 	}
 
-	attachConnection(connection: acp.AgentSideConnection): void {
+	attachConnection(connection: AcpClient): void {
 		this.connection = connection;
 	}
 
@@ -77,7 +87,7 @@ export class XcodeAgent implements acp.Agent {
 
 	async newSession(
 		params: acp.NewSessionRequest,
-	): Promise<acp.NewSessionResponse> {
+	): Promise<acp.NewSessionResponse & { models?: LegacyModelState }> {
 		this.logger.log("session/new", {
 			cwd: params.cwd,
 			mcpServerCount: params.mcpServers?.length ?? 0,
@@ -91,16 +101,35 @@ export class XcodeAgent implements acp.Agent {
 			});
 		}
 
-		const managed = await this.piSessions.createSession(
-			params.cwd,
-			params.mcpServers,
-		);
+		let managed: ManagedPiSession;
+		try {
+			managed = await this.piSessions.createSession(
+				params.cwd,
+				params.mcpServers,
+			);
+		} catch (error) {
+			if (error instanceof acp.RequestError) throw error;
+			const message = error instanceof Error ? error.message : String(error);
+			throw acp.RequestError.invalidParams({ cwd: params.cwd }, message);
+		}
 		this.sessionModes.set(managed.acpSessionId, "default");
 		return {
 			sessionId: managed.acpSessionId,
 			modes: createSessionModeState("default"),
-			configOptions: createSessionConfigOptions("default"),
+			configOptions: this.buildConfigOptions(managed.acpSessionId),
+			models: this.buildLegacyModels(managed.acpSessionId),
 		};
+	}
+
+	async setSessionModelLegacy(
+		params: { sessionId: string; modelId: string },
+	): Promise<Record<string, never>> {
+		this.logger.log("session/set_model", {
+			sessionId: params.sessionId,
+			modelId: params.modelId,
+		});
+		await this.setSessionModel(params.sessionId, params.modelId);
+		return {};
 	}
 
 	async setSessionMode(
@@ -123,17 +152,87 @@ export class XcodeAgent implements acp.Agent {
 	async setSessionConfigOption(
 		params: acp.SetSessionConfigOptionRequest,
 	): Promise<acp.SetSessionConfigOptionResponse> {
-		if (params.configId === "mode" && typeof params.value === "string") {
+		if (typeof params.value !== "string") {
+			return { configOptions: this.buildConfigOptions(params.sessionId) };
+		}
+		if (params.configId === "mode") {
 			await this.setSessionMode({
 				sessionId: params.sessionId,
 				modeId: params.value,
 			});
 		}
-		return {
-			configOptions: createSessionConfigOptions(
-				this.sessionModes.get(params.sessionId) ?? "default",
-			),
-		};
+		if (params.configId === MODEL_CONFIG_ID) {
+			await this.setSessionModel(params.sessionId, params.value);
+		}
+		if (params.configId === THINKING_CONFIG_ID) {
+			this.setSessionThinking(params.sessionId, params.value);
+		}
+		return { configOptions: this.buildConfigOptions(params.sessionId) };
+	}
+
+	private setSessionThinking(sessionId: string, value: string): void {
+		const { session } = this.piSessions.getSession(sessionId);
+		const level = session
+			.getAvailableThinkingLevels()
+			.find((available) => available === value);
+		if (!level) {
+			throw acp.RequestError.invalidParams({ value }, `Unknown thinking level: ${value}`);
+		}
+		session.setThinkingLevel(level);
+		this.logger.log("Changed thinking level", {
+			sessionId,
+			thinkingLevel: session.thinkingLevel,
+		});
+	}
+
+	private async setSessionModel(sessionId: string, value: string): Promise<void> {
+		const managed = this.piSessions.getSession(sessionId);
+		const model = findModelByValue(managed.listAvailableModels(), value);
+		if (!model) throw acp.RequestError.invalidParams({ value }, `Unknown model: ${value}`);
+		const previousThinking = managed.session.thinkingLevel;
+		try {
+			await managed.session.setModel(model);
+		} catch (error) {
+			this.logger.error("Failed to change model", error);
+			const message = error instanceof Error ? error.message : String(error);
+			throw acp.RequestError.invalidParams({ value }, message);
+		}
+		if (managed.session.getAvailableThinkingLevels().includes(previousThinking)) {
+			managed.session.setThinkingLevel(previousThinking);
+		}
+		this.logger.log("Changed model", {
+			sessionId,
+			provider: model.provider,
+			model: model.id,
+			thinkingLevel: managed.session.thinkingLevel,
+		});
+	}
+
+	private buildLegacyModels(sessionId: string): LegacyModelState | undefined {
+		const managed = this.piSessions.getSession(sessionId);
+		return createLegacyModelState(
+			managed.listAvailableModels(),
+			managed.session.model,
+		);
+	}
+
+	private buildConfigOptions(sessionId: string): acp.SessionConfigOption[] {
+		const managed = this.piSessions.getSession(sessionId);
+		const { session } = managed;
+		const options = createSessionConfigOptions(
+			this.sessionModes.get(sessionId) ?? "default",
+		);
+		const model = createModelConfigOption(
+			managed.listAvailableModels(),
+			session.model,
+		);
+		if (model) options.push(model);
+		const thinking = createThinkingConfigOption(
+			session.getAvailableThinkingLevels(),
+			session.thinkingLevel,
+		);
+		if (thinking) options.push(thinking);
+		return options;
 	}
 
 	async prompt(params: acp.PromptRequest): Promise<acp.PromptResponse> {
@@ -388,7 +487,7 @@ export class XcodeAgent implements acp.Agent {
 		});
 	}
 
-	private requireConnection(): acp.AgentSideConnection {
+	private requireConnection(): AcpClient {
 		if (!this.connection)
 			throw new Error("ACP connection has not been attached");
 		return this.connection;
@@ -616,7 +715,6 @@ function summarizeMcpServers(
 			};
 		}
 		if ("url" in server) return { ...base, url: server.url };
-		if ("id" in server) return { ...base, id: server.id };
 		return base;
 	});
 }
